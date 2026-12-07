@@ -22,7 +22,7 @@ type AskState = { id: string; questions: ExtensionAskDialogQuestion[]; accept: (
 type ApprovalState = { id: string; title: string; replyable: boolean };
 type RemoteApproval = { id: string; title: string; answerable: boolean };
 type ApprovalBroker = (approvalId: string, answer: "once" | "deny") => boolean;
-/** OMP 19 reports approvals through the runner's broker instead of calling an extension-wrappable `ui.approve`. */
+/** OMP 19.4.3+ reports approvals through the runner's broker instead of calling an extension-wrappable `ui.approve`. */
 type BrokerEvent = { approvalId?: string; answerable?: boolean; prompt?: { compact?: string } };
 
 const SNAPSHOT_NAME = "integration-agent-of-empires.omp.json";
@@ -325,10 +325,12 @@ export default function (pi: ExtensionAPI): void {
       resolveApproval = (approvalId, answer) => resolve(approvalId, answer) === true;
     }
     const ui = ctx.ui;
-    // OMP 19 hands handlers a Proxy over the UI: an assignment writes the target while reads return the
-    // proxy's own wrapper, so wrapping ui.approve/ui.askDialog is never called there. 19.x instead exposes
-    // the approval broker above; it has no resolver or event for ask dialogs, so questions stay native on
-    // 19.x rather than publishing a prompt AoE cannot answer. OMP 18 keeps the working UI wrap.
+    // OMP 19.4.3+ hands handlers a Proxy over the UI and reports approvals through the broker above:
+    // an assignment writes the target while reads return the proxy's own wrapper, so wrapping
+    // ui.approve/ui.askDialog is never called. Earlier 19.x has the Proxy but no resolver, so their
+    // approvals stay native (the wrap cannot fire and there is nothing to answer). The broker has no
+    // resolver or event for ask dialogs, so questions stay native on 19.x rather than publishing a
+    // prompt AoE cannot answer. OMP 18 keeps the working UI wrap.
     if (!resolveApproval && ui.askDialog) {
       const nativeAsk = ui.askDialog.bind(ui);
       ui.askDialog = observeAskDialog(nativeAsk, {
