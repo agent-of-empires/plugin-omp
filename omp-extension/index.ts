@@ -20,6 +20,10 @@ type Reply = {
 };
 type AskState = { id: string; questions: ExtensionAskDialogQuestion[]; accept: (result: ExtensionAskDialogResult) => boolean };
 type ApprovalState = { id: string; title: string; replyable: boolean };
+type RemoteApproval = { id: string; title: string; answerable: boolean };
+type ApprovalBroker = (approvalId: string, answer: "once" | "deny") => boolean;
+/** OMP 19 reports approvals through the runner's broker instead of calling an extension-wrappable `ui.approve`. */
+type BrokerEvent = { approvalId?: string; answerable?: boolean; prompt?: { compact?: string } };
 
 const SNAPSHOT_NAME = "integration-agent-of-empires.omp.json";
 const REPLY_NAME = "integration-agent-of-empires.omp.reply.json";
@@ -219,6 +223,8 @@ export default function (pi: ExtensionAPI): void {
   let unlisten: (() => void) | undefined;
   let currentAsk: AskState | undefined;
   let activeApproval: ApprovalState | undefined;
+  let remoteApprovals: RemoteApproval[] = [];
+  let resolveApproval: ApprovalBroker | undefined;
   let approvalQueue: { id: string; title: string }[] = [];
   let approvalBindings: string[] = [];
   let cancelBindings: string[] = [];
@@ -253,10 +259,14 @@ export default function (pi: ExtensionAPI): void {
     void writeSnapshot();
   };
   const publishActivity = (): void => {
+    // Like the OMP 18 UI wrap, an unanswerable approval still keeps the session waiting without a reply prompt.
+    // Skip host-only approvals when an answerable one is also pending; only one prompt fits the schema.
+    const remote = remoteApprovals.find(item => item.answerable) ?? remoteApprovals[0];
     const nextPrompt = currentAsk ? questionPrompt(currentAsk.id, currentAsk.questions)
       : activeApproval?.replyable ? { kind: "approval" as const, id: activeApproval.id, title: activeApproval.title, allow_always: false }
+      : remote?.answerable ? { kind: "approval" as const, id: remote.id, title: remote.title, allow_always: false }
       : null;
-    publish(nextPrompt, currentAsk || activeApproval ? "waiting" : activity);
+    publish(nextPrompt, currentAsk || activeApproval || remote ? "waiting" : activity);
   };
 
   const handleReply = (reply: Reply): boolean => {
@@ -269,6 +279,15 @@ export default function (pi: ExtensionAPI): void {
           multi: question.multi ?? false, selectedOptions: answer.selected_options, customInput: answer.custom_input, timedOut: false };
       }) };
       if (!ask.accept(result)) return false;
+      handledPromptId = reply.prompt_id;
+      unlink(replyPath).catch(() => undefined);
+      return true;
+    }
+    const remote = reply.response.kind === "approval"
+      ? remoteApprovals.find(item => item.id === reply.prompt_id && item.answerable) : undefined;
+    if (remote && resolveApproval) {
+      // The approve-this-call-only answer keeps the AoE bridge's existing semantics; AoE never asks for session grants.
+      if (!resolveApproval(remote.id, reply.response.choice === "deny" ? "deny" : "once")) return false;
       handledPromptId = reply.prompt_id;
       unlink(replyPath).catch(() => undefined);
       return true;
@@ -300,8 +319,17 @@ export default function (pi: ExtensionAPI): void {
       approvalBindings = [...keymap.getKeys("app.approval.approve")];
       cancelBindings = [...keymap.getKeys("tui.select.cancel")];
     } catch { /* Native approval remains available when key observation fails. */ }
+    const broker = ctx as typeof ctx & { resolveToolApproval?: (approvalId: string, answer: string) => unknown };
+    if (typeof broker.resolveToolApproval === "function") {
+      const resolve = broker.resolveToolApproval.bind(broker);
+      resolveApproval = (approvalId, answer) => resolve(approvalId, answer) === true;
+    }
     const ui = ctx.ui;
-    if (ui.askDialog) {
+    // OMP 19 hands handlers a Proxy over the UI: an assignment writes the target while reads return the
+    // proxy's own wrapper, so wrapping ui.approve/ui.askDialog is never called there. 19.x instead exposes
+    // the approval broker above; it has no resolver or event for ask dialogs, so questions stay native on
+    // 19.x rather than publishing a prompt AoE cannot answer. OMP 18 keeps the working UI wrap.
+    if (!resolveApproval && ui.askDialog) {
       const nativeAsk = ui.askDialog.bind(ui);
       ui.askDialog = observeAskDialog(nativeAsk, {
         open(id, questions, accept) {
@@ -314,7 +342,7 @@ export default function (pi: ExtensionAPI): void {
         },
       });
     }
-    if (ui.approve) {
+    if (!resolveApproval && ui.approve) {
       const nativeApprove = ui.approve.bind(ui);
       ui.approve = (approval, options) => {
         const paired = approvalQueue.length === 1 ? approvalQueue.shift() : undefined;
@@ -346,10 +374,32 @@ export default function (pi: ExtensionAPI): void {
   });
 
   pi.on("tool_approval_requested", event => {
-    if (event.sessionId === sessionId) approvalQueue.push({ id: event.toolCallId, title: event.reason ?? event.toolName });
+    if (event.sessionId !== sessionId) return;
+    if (!resolveApproval) {
+      // OMP 18 has no resolver: the UI wrap above pairs these with its own calls by tool-call id.
+      approvalQueue.push({ id: event.toolCallId, title: event.reason ?? event.toolName });
+      return;
+    }
+    const brokerEvent = event as typeof event & BrokerEvent;
+    if (!brokerEvent.approvalId) return;
+    remoteApprovals.push({
+      id: brokerEvent.approvalId,
+      title: brokerEvent.prompt?.compact ?? event.reason ?? event.toolName,
+      answerable: brokerEvent.answerable === true,
+    });
+    publishActivity();
   });
   pi.on("tool_approval_resolved", event => {
-    if (event.sessionId === sessionId) approvalQueue = approvalQueue.filter(item => item.id !== event.toolCallId);
+    if (event.sessionId !== sessionId) return;
+    if (!resolveApproval) {
+      approvalQueue = approvalQueue.filter(item => item.id !== event.toolCallId);
+      return;
+    }
+    const brokerEvent = event as typeof event & BrokerEvent;
+    if (!brokerEvent.approvalId) return;
+    const before = remoteApprovals.length;
+    remoteApprovals = remoteApprovals.filter(item => item.id !== brokerEvent.approvalId);
+    if (remoteApprovals.length !== before) publishActivity();
   });
   pi.on("agent_start", () => { activity = "running"; publishActivity(); });
   pi.on("agent_end", event => { activity = event.willContinue ? "running" : "idle"; publishActivity(); });
