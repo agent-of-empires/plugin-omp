@@ -15,7 +15,7 @@ const questions = [{ id: "choice", question: "Choose", options: [{ label: "one" 
 type Broker = { resolve: (approvalId: string, answer: "once" | "deny") => boolean };
 
 async function withReporter(run: (reporter: {
-  emit: (event: string, value?: unknown) => unknown;
+  emit: (event: string, value?: unknown, ctx?: unknown) => unknown;
   ui: { askDialog: (questions: typeof questions) => Promise<unknown>; approve: (approval: { compact: string }) => Promise<unknown> };
   native: { askDialog: unknown; approve: unknown };
   asks: PromiseWithResolvers<undefined>[];
@@ -47,7 +47,7 @@ async function withReporter(run: (reporter: {
       ...(broker ? { resolveToolApproval: (id: string, answer: "once" | "deny") => broker.resolve(id, answer) } : {}),
     });
     await run({
-      emit: (event, value = {}) => handlers.get(event)?.(value), ui, native, asks, approvals,
+      emit: (event, value = {}, ctx) => handlers.get(event)?.(value, ctx), ui, native, asks, approvals,
       input: data => terminalInput?.(data),
       replyFile: path.join(path.dirname(file), "integration-agent-of-empires.omp.reply.json"),
       change: async action => {
@@ -144,6 +144,19 @@ test("OMP 19 broker denials map to deny and stale revisions are rejected", async
     expect(input("\u001b[24~")).toEqual({ consume: true });
     expect(resolved).toEqual([["appr-2", "deny"]]);
   }, { resolve: (approvalId, answer) => { resolved.push([approvalId, answer]); return true; } });
+});
+
+test("session switches refresh the provider id and accept the new session's approvals", async () => {
+  await withReporter(async ({ emit, change, ui }) => {
+    const switched = await change(() => emit("session_switch",
+      { type: "session_switch", reason: "new", previousSessionFile: "/tmp/old-session" },
+      { sessionManager: { getSessionId: () => "status-session-2" }, ui }));
+    expect(switched).toMatchObject({ provider_session_id: "status-session-2", status: "running", prompt: null });
+    const waiting = await change(() => emit("tool_approval_requested",
+      approvalRequested("appr-new", { sessionId: "status-session-2" })));
+    expect(waiting).toMatchObject({ status: "waiting", prompt: { id: "appr-new" } });
+    expect(waiting.revision).toBe(switched.revision + 1);
+  }, { resolve: () => true });
 });
 
 test("OMP 19 unanswerable approvals wait without a prompt and concurrent ones publish in order", async () => {

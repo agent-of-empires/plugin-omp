@@ -20,6 +20,7 @@ type Reply = {
 };
 type AskState = { id: string; questions: ExtensionAskDialogQuestion[]; accept: (result: ExtensionAskDialogResult) => boolean };
 type ApprovalState = { id: string; title: string; replyable: boolean };
+type TerminalInputUI = { onTerminalInput(handler: (data: string) => { consume?: boolean } | undefined): () => void };
 type RemoteApproval = { id: string; title: string; answerable: boolean };
 type ApprovalBroker = (approvalId: string, answer: "once" | "deny") => boolean;
 /** OMP 19.4.3+ reports approvals through the runner's broker instead of calling an extension-wrappable `ui.approve`. */
@@ -184,8 +185,9 @@ type KeymapQuery = {
   getKeys?: (action: string) => readonly string[];
   keysFor?: (action: string) => readonly string[];
 };
-export function keymapKeys(keymap: KeymapQuery, action: string): string[] {
-  return [...(keymap.keysFor?.(action) ?? keymap.getKeys?.(action) ?? [])];
+export function keymapKeys(keymap: KeymapQuery, action: string, fallback: readonly string[] = []): string[] {
+  const keys = keymap.keysFor?.(action) ?? keymap.getKeys?.(action) ?? [];
+  return keys.length > 0 ? [...keys] : [...fallback];
 }
 export function nativeApprovalKey(choice: "allow" | "deny" | "allow_always", bindings: readonly string[]): string | undefined {
   if (choice === "allow_always") return undefined;
@@ -312,6 +314,17 @@ export default function (pi: ExtensionAPI): void {
     return true;
   };
 
+  const listenForReplies = (ui: TerminalInputUI): (() => void) => ui.onTerminalInput(data => {
+    if (data !== "\u001b[24~" || !safeDirectorySync(root, uid) || !safeDirectorySync(dir, uid)) return;
+    const reply = readReply(replyPath, uid, currentSnapshot());
+    if (!reply) return;
+    if (handledPromptId === reply.prompt_id) {
+      unlink(replyPath).catch(() => undefined);
+      return { consume: true };
+    }
+    return handleReply(reply) ? { consume: true } : undefined;
+  });
+
   pi.on("session_start", async (_event, ctx) => {
     sessionId = ctx.sessionManager.getSessionId();
     if (!sessionId) return;
@@ -325,8 +338,9 @@ export default function (pi: ExtensionAPI): void {
       // approval prompt renders, so the reply uses omp's own keys. OMP 19.2
       // renamed the query from getKeys to keysFor.
       const keymap = pi.pi.KeybindingsManager.create() as unknown as KeymapQuery;
-      approvalBindings = keymapKeys(keymap, "app.approval.approve");
-      cancelBindings = keymapKeys(keymap, "tui.select.cancel");
+      // Unbound actions still answer to OMP's fixed chords; match them so replies keep working.
+      approvalBindings = keymapKeys(keymap, "app.approval.approve", ["ctrl+enter", "ctrl+q"]);
+      cancelBindings = keymapKeys(keymap, "tui.select.cancel", ["escape"]);
     } catch { /* Native approval remains available when key observation fails. */ }
     const broker = ctx as typeof ctx & { resolveToolApproval?: (approvalId: string, answer: string) => unknown };
     if (typeof broker.resolveToolApproval === "function") {
@@ -335,11 +349,12 @@ export default function (pi: ExtensionAPI): void {
     }
     const ui = ctx.ui;
     // OMP 19.3+ gives each extension its own UI wrapper (`uiForOwner`) that the host never calls, so
-    // an assignment to ui.approve/ui.askDialog never reaches the prompt; 19.4.3+ reports approvals
-    // through the broker above instead. OMP 19.3.0-19.4.2 have neither, so their approvals stay
-    // native. OMP 18 through 19.2 hand handlers the shared UI, so the wrap below stays effective
-    // there. Ask dialogs have no resolver or event in 19.x, and its ask tool renders through
-    // formDialog, so questions stay native there rather than publishing a prompt AoE cannot answer.
+    // an assignment to ui.approve/ui.askDialog never reaches the prompt. 19.3.0-19.4.2 still emit
+    // approval events, but without the broker fields or a resolver, so this bridge cannot publish or
+    // answer them; their approvals stay native. 19.4.3+ reports approvals through the broker above.
+    // OMP 18 through 19.2 hand handlers the shared UI, so the wrap below stays effective there.
+    // The built-in ask tool renders through formDialog on 19.x, so its questions are not observed;
+    // ui.askDialog prompts follow the wrap and are published only where it is effective.
     if (!resolveApproval && ui.askDialog) {
       const nativeAsk = ui.askDialog.bind(ui);
       ui.askDialog = observeAskDialog(nativeAsk, {
@@ -370,20 +385,27 @@ export default function (pi: ExtensionAPI): void {
         );
       };
     }
-    unlisten = ui.onTerminalInput(data => {
-      if (data !== "\u001b[24~" || !safeDirectorySync(root, uid) || !safeDirectorySync(dir, uid)) return;
-      const reply = readReply(replyPath, uid, currentSnapshot());
-      if (!reply) return;
-      if (handledPromptId === reply.prompt_id) {
-        unlink(replyPath).catch(() => undefined);
-        return { consume: true };
-      }
-      return handleReply(reply) ? { consume: true } : undefined;
-    });
+    unlisten = listenForReplies(ui);
     await writeSnapshot();
     heartbeat = setInterval(() => void writeSnapshot(), HEARTBEAT_MS);
   });
 
+  // /new, resume and forks switch the session without a fresh session_start; approvals in the new
+  // session carry its id, so the cached id (and the published provider_session_id) must follow it.
+  pi.on("session_switch", (_event, ctx) => {
+    const next = ctx.sessionManager.getSessionId();
+    if (next === sessionId) return;
+    sessionId = next;
+    currentAsk = undefined;
+    activeApproval = undefined;
+    remoteApprovals = [];
+    approvalQueue = [];
+    handledPromptId = undefined;
+    try { unlisten?.(); } catch { /* The previous session's UI is already torn down. */ }
+    unlisten = listenForReplies(ctx.ui);
+    revision++;
+    publishActivity();
+  });
   pi.on("tool_approval_requested", event => {
     if (event.sessionId !== sessionId) return;
     if (!resolveApproval) {

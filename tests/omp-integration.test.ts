@@ -156,6 +156,8 @@ test("keymap reads the OMP 18 getKeys or the OMP 19 keysFor query", () => {
   expect(keymapKeys({ keysFor: action => (action === cancel ? ["escape"] : []) }, cancel)).toEqual(["escape"]);
   expect(keymapKeys({}, approve)).toEqual([]);
   expect(keymapKeys({ keysFor: () => ["ctrl+q"], getKeys: () => ["ctrl+enter"] }, approve)).toEqual(["ctrl+q"]);
+  expect(keymapKeys({}, approve, ["ctrl+enter", "ctrl+q"])).toEqual(["ctrl+enter", "ctrl+q"]);
+  expect(keymapKeys({ keysFor: () => [] }, cancel, ["escape"])).toEqual(["escape"]);
 });
 test("provider creates owner-only directories and uses the shared /tmp hook path", async () => {
   const uid = process.getuid();
