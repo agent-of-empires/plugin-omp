@@ -157,7 +157,9 @@ test("keymap reads the OMP 18 getKeys or the OMP 19 keysFor query", () => {
   expect(keymapKeys({}, approve)).toEqual([]);
   expect(keymapKeys({ keysFor: () => ["ctrl+q"], getKeys: () => ["ctrl+enter"] }, approve)).toEqual(["ctrl+q"]);
   expect(keymapKeys({}, approve, ["ctrl+enter", "ctrl+q"])).toEqual(["ctrl+enter", "ctrl+q"]);
-  expect(keymapKeys({ keysFor: () => [] }, cancel, ["escape"])).toEqual(["escape"]);
+  // An unbound cancel action yields no key, so a deny reply is left unanswered rather than guessed.
+  expect(keymapKeys({ keysFor: () => [] }, cancel)).toEqual([]);
+  expect(nativeApprovalKey("deny", keymapKeys({ keysFor: () => [] }, cancel))).toBeUndefined();
 });
 test("provider creates owner-only directories and uses the shared /tmp hook path", async () => {
   const uid = process.getuid();

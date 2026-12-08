@@ -338,9 +338,11 @@ export default function (pi: ExtensionAPI): void {
       // approval prompt renders, so the reply uses omp's own keys. OMP 19.2
       // renamed the query from getKeys to keysFor.
       const keymap = pi.pi.KeybindingsManager.create() as unknown as KeymapQuery;
-      // Unbound actions still answer to OMP's fixed chords; match them so replies keep working.
+      // An unbound approve action still answers to OMP's fixed chords, so match those.
+      // Cancel has no fixed chord, and guessing one can approve the call when Escape is
+      // bound to approve; an unbound cancel is therefore left unanswered.
       approvalBindings = keymapKeys(keymap, "app.approval.approve", ["ctrl+enter", "ctrl+q"]);
-      cancelBindings = keymapKeys(keymap, "tui.select.cancel", ["escape"]);
+      cancelBindings = keymapKeys(keymap, "tui.select.cancel");
     } catch { /* Native approval remains available when key observation fails. */ }
     const broker = ctx as typeof ctx & { resolveToolApproval?: (approvalId: string, answer: string) => unknown };
     if (typeof broker.resolveToolApproval === "function") {
