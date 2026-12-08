@@ -25,7 +25,7 @@ The observation path follows the runtime. OMP 18 calls extension-wrapped UI meth
 
 OMP remains the approval authority. The extension does not intercept tool execution or approve calls for AoE; there is no AoE approval broker, per-tool gate, or `--auto-approve`. If extension observation or reply delivery fails, OMP's native prompt remains available.
 
-Automatic continuations and pending background work remain running; an open native approval—and, on OMP 18, an open native question—takes precedence as waiting. AoE must also validate that the report writer belongs to the managed pane: the extension alone cannot prevent an unrelated live process with an inherited instance ID from overwriting the shared report.
+Automatic continuations and pending background work remain running; wherever the extension observes a prompt—an approval on OMP 18 and `19.4.3`+, a question on OMP 18—it takes precedence as waiting. AoE must also validate that the report writer belongs to the managed pane: the extension alone cannot prevent an unrelated live process with an inherited instance ID from overwriting the shared report.
 
 The AoE manifest grant authorizes AoE's integration report and reply path; it does not authorize OMP's in-process extension code. The two artifacts are separate trust and runtime targets.
 
