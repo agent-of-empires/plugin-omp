@@ -179,6 +179,14 @@ export async function observeApproval<T>(nativeApproval: () => Promise<T>, onOpe
   }
 }
 
+/** The keymap query changed names across OMP 18/19; read whichever the runtime exposes. */
+type KeymapQuery = {
+  getKeys?: (action: string) => readonly string[];
+  keysFor?: (action: string) => readonly string[];
+};
+export function keymapKeys(keymap: KeymapQuery, action: string): string[] {
+  return [...(keymap.keysFor?.(action) ?? keymap.getKeys?.(action) ?? [])];
+}
 export function nativeApprovalKey(choice: "allow" | "deny" | "allow_always", bindings: readonly string[]): string | undefined {
   if (choice === "allow_always") return undefined;
   const orderedBindings = choice === "deny"
@@ -314,10 +322,11 @@ export default function (pi: ExtensionAPI): void {
     } catch { return; }
     try {
       // omp injects its SDK through pi, and that keymap is what the native
-      // approval prompt renders, so the reply uses omp's own keys.
-      const keymap = pi.pi.KeybindingsManager.create();
-      approvalBindings = [...keymap.getKeys("app.approval.approve")];
-      cancelBindings = [...keymap.getKeys("tui.select.cancel")];
+      // approval prompt renders, so the reply uses omp's own keys. OMP 19.2
+      // renamed the query from getKeys to keysFor.
+      const keymap = pi.pi.KeybindingsManager.create() as unknown as KeymapQuery;
+      approvalBindings = keymapKeys(keymap, "app.approval.approve");
+      cancelBindings = keymapKeys(keymap, "tui.select.cancel");
     } catch { /* Native approval remains available when key observation fails. */ }
     const broker = ctx as typeof ctx & { resolveToolApproval?: (approvalId: string, answer: string) => unknown };
     if (typeof broker.resolveToolApproval === "function") {
@@ -325,12 +334,12 @@ export default function (pi: ExtensionAPI): void {
       resolveApproval = (approvalId, answer) => resolve(approvalId, answer) === true;
     }
     const ui = ctx.ui;
-    // OMP 19.4.3+ hands handlers a Proxy over the UI and reports approvals through the broker above:
-    // an assignment writes the target while reads return the proxy's own wrapper, so wrapping
-    // ui.approve/ui.askDialog is never called. Earlier 19.x has the Proxy but no resolver, so their
-    // approvals stay native (the wrap cannot fire and there is nothing to answer). The broker has no
-    // resolver or event for ask dialogs, so questions stay native on 19.x rather than publishing a
-    // prompt AoE cannot answer. OMP 18 keeps the working UI wrap.
+    // OMP 19.3+ gives each extension its own UI wrapper (`uiForOwner`) that the host never calls, so
+    // an assignment to ui.approve/ui.askDialog never reaches the prompt; 19.4.3+ reports approvals
+    // through the broker above instead. OMP 19.3.0-19.4.2 have neither, so their approvals stay
+    // native. OMP 18 through 19.2 hand handlers the shared UI, so the wrap below stays effective
+    // there. Ask dialogs have no resolver or event in 19.x, and its ask tool renders through
+    // formDialog, so questions stay native there rather than publishing a prompt AoE cannot answer.
     if (!resolveApproval && ui.askDialog) {
       const nativeAsk = ui.askDialog.bind(ui);
       ui.askDialog = observeAskDialog(nativeAsk, {
