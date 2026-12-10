@@ -29,13 +29,13 @@ kind = "flag"
 flag = "--resume"
 
 [agent_integrations.launch.capture]
-backend = "omp"
+backend = "extension_sidecar"
 host = "pane_scoped"
 sandbox = "pane_scoped"
 
 [agent_integrations.detection]
-# A report decides status whenever the extension has published one. These rules
-# cover the launch gap, before that report exists, from the pane itself.
+# A fresh report decides status whenever the extension has published one. These
+# rules read the pane whenever that report is missing or stale.
 mode = "native_or_pane"
 
 [[agent_integrations.detection.pane]]

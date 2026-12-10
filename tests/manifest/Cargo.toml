@@ -9,3 +9,5 @@ publish = false
 # re-point at the release that ships them before tagging.
 aoe-plugin-api = { git = "https://github.com/agent-of-empires/agent-of-empires.git", rev = "4d0b4f8adbf0eb3607a973e076f752fa723efff7" }
 toml = "1.1"
+regex = "1"
+serde_json = "1"
