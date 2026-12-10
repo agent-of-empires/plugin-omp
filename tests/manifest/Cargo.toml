@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-# v1.27.0, the first release that gates `extension_sidecar` at API 34.
-aoe-plugin-api = { git = "https://github.com/agent-of-empires/agent-of-empires.git", tag = "v1.27.0" }
+# The agent-of-empires#6818 head, the only host with declared pane rules at API 39;
+# re-point at the release that ships them before tagging.
+aoe-plugin-api = { git = "https://github.com/agent-of-empires/agent-of-empires.git", rev = "4d0b4f8adbf0eb3607a973e076f752fa723efff7" }
 toml = "1.1"
-serde_json = "1"

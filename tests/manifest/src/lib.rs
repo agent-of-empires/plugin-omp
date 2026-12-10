@@ -2,8 +2,8 @@
 mod tests {
     use aoe_plugin_api::{
         agent_integration::{
-            AgentCaptureBackend, AgentCaptureContext, AgentDetectionMode, AgentResumeDeclaration,
-            AgentYoloDeclaration,
+            AgentCaptureBackend, AgentCaptureContext, AgentDetectionMode, AgentIntegrationStatus,
+            AgentResumeDeclaration, AgentYoloDeclaration,
         },
         ManifestError, PluginManifest,
     };
@@ -19,15 +19,15 @@ mod tests {
             .to_owned()
     }
 
-    /// The pinned host accepts API 34, so the shipped manifest must validate cleanly there.
+    /// The pinned host accepts API 39, so the shipped manifest must validate cleanly there.
     #[test]
     fn manifest_matches_omp_agent_contract() {
         let manifest: PluginManifest = toml::from_str(include_str!("../../../aoe-plugin.toml"))
             .expect("plugin manifest must parse against the pinned AoE schema");
         if let Err(error) = manifest.validate() {
-            panic!("the manifest must validate against the pinned API 34 host: {error:?}");
+            panic!("the manifest must validate against the pinned API 39 host: {error:?}");
         }
-        assert_eq!(manifest.api_version, 34);
+        assert_eq!(manifest.api_version, 39);
         // Both files are bumped together by release-please, so compare them instead of
         // pinning a literal that goes stale on every release.
         assert_eq!(
@@ -53,6 +53,16 @@ mod tests {
                 "{errors:?}"
             ),
             result => panic!("expected API 33 to reject the sidecar capture backend: {result:?}"),
+        }
+        let mut api38 = manifest.clone();
+        api38.api_version = 38;
+        match api38.validate() {
+            Err(ManifestError::Invalid(errors)) => assert!(
+                errors.iter().any(|error| error
+                    .contains("detection.pane requires api_version >= 39")),
+                "{errors:?}"
+            ),
+            result => panic!("expected API 38 to reject the pane rules: {result:?}"),
         }
         assert!(manifest
             .capabilities
@@ -115,10 +125,46 @@ mod tests {
         assert_eq!(capture.backend, AgentCaptureBackend::ExtensionSidecar);
         assert_eq!(capture.host, AgentCaptureContext::PaneScoped);
         assert_eq!(capture.sandbox, AgentCaptureContext::PaneScoped);
-        assert_eq!(
-            integration.detection.as_ref().map(|d| d.mode),
-            Some(AgentDetectionMode::NativeOnly)
-        );
+        let detection = integration.detection.as_ref().expect("detection");
+        assert_eq!(detection.mode, AgentDetectionMode::NativeOrPane);
+        let pane = detection.pane.as_deref().expect("pane rules");
+        // Error, then the modal footers, then the activity hints, in that order:
+        // a live prompt is answered before a stale countdown is believed.
+        let statuses: Vec<_> = pane.iter().map(|rule| rule.status).collect();
+        let expected = [
+            AgentIntegrationStatus::Error,
+            AgentIntegrationStatus::Error,
+            AgentIntegrationStatus::Waiting,
+            AgentIntegrationStatus::Waiting,
+            AgentIntegrationStatus::Waiting,
+            AgentIntegrationStatus::Waiting,
+            AgentIntegrationStatus::Waiting,
+            AgentIntegrationStatus::Running,
+            AgentIntegrationStatus::Running,
+            AgentIntegrationStatus::Running,
+            AgentIntegrationStatus::Running,
+        ];
+        assert_eq!(statuses, expected);
+        for (index, rule) in pane.iter().enumerate() {
+            assert!(
+                rule.matcher().is_ok(),
+                "pane rule {index} must carry exactly one matcher"
+            );
+        }
+        for marker in [
+            "error: retry budget exhausted",
+            "error: retry failed after",
+            "current prompt to answer",
+            "enter select · n note",
+            "space toggle · enter ",
+            "enter submit · ↑/↓ scroll",
+        ] {
+            assert!(
+                pane.iter()
+                    .any(|rule| rule.contains.as_deref() == Some(marker)),
+                "the manifest must keep the {marker:?} marker"
+            );
+        }
         assert!(integration.reply_fallback.is_none());
     }
 }
