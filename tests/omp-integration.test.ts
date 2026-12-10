@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import ompExtension, { ensurePrivateDirectories, integrationDirectory, nativeApprovalKey, observeApproval, observeAskDialog, validateReply } from "../omp-extension/index.ts";
+import ompExtension, { ensurePrivateDirectories, integrationDirectory, keymapKeys, nativeApprovalKey, observeApproval, observeAskDialog, validateReply } from "../omp-extension/index.ts";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -148,6 +148,18 @@ test("approval observer preserves the exact native result and key mapping is nat
   expect(nativeApprovalKey("allow", ["ctrl+q"])).toBe("C-q");
   expect(nativeApprovalKey("deny", ["ctrl+c", "escape"])).toBe("Escape");
   expect(nativeApprovalKey("allow_always", [])).toBeUndefined();
+});
+test("keymap reads the OMP 18 getKeys or the OMP 19 keysFor query", () => {
+  const approve = "app.approval.approve";
+  const cancel = "tui.select.cancel";
+  expect(keymapKeys({ getKeys: action => (action === approve ? ["ctrl+enter"] : []) }, approve)).toEqual(["ctrl+enter"]);
+  expect(keymapKeys({ keysFor: action => (action === cancel ? ["escape"] : []) }, cancel)).toEqual(["escape"]);
+  expect(keymapKeys({}, approve)).toEqual([]);
+  expect(keymapKeys({ keysFor: () => ["ctrl+q"], getKeys: () => ["ctrl+enter"] }, approve)).toEqual(["ctrl+q"]);
+  expect(keymapKeys({}, approve, ["ctrl+enter", "ctrl+q"])).toEqual(["ctrl+enter", "ctrl+q"]);
+  // An unbound cancel action yields no key, so a deny reply is left unanswered rather than guessed.
+  expect(keymapKeys({ keysFor: () => [] }, cancel)).toEqual([]);
+  expect(nativeApprovalKey("deny", keymapKeys({ keysFor: () => [] }, cancel))).toBeUndefined();
 });
 test("provider creates owner-only directories and uses the shared /tmp hook path", async () => {
   const uid = process.getuid();
