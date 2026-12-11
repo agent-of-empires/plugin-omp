@@ -11,9 +11,9 @@ This repository contains two independently installed artifacts:
 
 Future OMP 18.x and 19.x releases are assumed compatible under SemVer; regressions will be patched as needed. Prereleases are excluded by the version requirements. The disposable-HOME report smoke passed on `18.10.4`, `18.11.1`, `18.11.3`, `18.16.0`, and `19.4.8`. The approval reply bridge was exercised end to end on `19.4.8` (broker events and `ctx.resolveToolApproval`), `19.2.0` (the shared-UI `ui.approve` wrap and configured-key replies), and `18.16.0` (the same wrap path); OMP `19.3.0`–`19.4.2` give handlers a per-extension UI wrapper before the approval broker exists, so their approvals stay native. Not every supported release has been individually verified.
 
-This manifest requires AoE `1.24.0` or newer: it declares `api_version = 21`, and `1.24.0` is the first host that accepts API 21 and consumes the agent declarations (`src/plugin/agent_integration.rs` in the core repo). Hosts that predate it reject the manifest with an unsupported-API-version error and keep the bundled OMP fallback, so a host still on `1.23.x` or earlier cannot load this plugin. An approved, enabled declaration supersedes that fallback for `omp`, which is what makes the released plugin authoritative.
+This manifest requires an AoE host that accepts `api_version = 34` and reads the `extension_sidecar` capture backend (`agent-of-empires#6060`; the capture backend is declared in `aoe-plugin-api` and consumed in `src/plugin/agent_integration.rs` of the core repo). AoE `1.27.0` is the first release that does: it declares API 35 and includes the backend, so this manifest installs on `1.27.0` and later, nightlies from that release on included. Hosts older than `1.27.0` reject the manifest with an unsupported-API-version or invalid-declaration error and keep the bundled OMP fallback, so an older host cannot load this plugin. An approved, enabled declaration supersedes that fallback for `omp`, which is what makes the released plugin authoritative.
 
-The manifest declares OMP's command, launch flags, sandbox environment, resume and capture behavior, and native-only status detection. The provider session ID in reports is correlation only.
+The manifest declares OMP's command, launch flags, sandbox environment, resume and capture behavior, and native-only status detection. The extension writes the provider session ID into the session's AoE integration directory as `session_id.<launch id>`, taken from the `AOE_SESSION_SOURCE` the launch sets, so an earlier launch's id is never read as this launch's conversation; the same ID in reports is correlation only. A sandboxed launch mounts that directory and names it in `AOE_INTEGRATION_DIR`, so the extension writes where the host reads without deriving a path from a uid it does not have.
 
 Install each artifact with its own plugin manager. Existing OMP sessions do not load newly installed extensions; restart the OMP process or start a new OMP session.
 
@@ -35,7 +35,7 @@ The AoE manifest grant authorizes AoE's integration report and reply path; it do
 cd omp-extension && bun test ../tests
 ```
 
-Validate the manifest against the pinned AoE API 21 schema with `cargo test --locked --manifest-path tests/manifest/Cargo.toml`. The pin is AoE `v1.24.0`, the first release whose host accepts API 21, so the test asserts the shipped manifest validates cleanly and that the same declarations are rejected at `api_version = 20`.
+Validate the manifest against the pinned AoE schema with `cargo test --locked --manifest-path tests/manifest/Cargo.toml`. The pin is the `v1.27.0` release, the first host that gates `extension_sidecar` at `api_version >= 34`; the test asserts the shipped manifest validates cleanly there, that API 20 rejects the declarations, and that API 33 rejects the sidecar capture backend.
 
 The runtime smoke uses an isolated disposable `HOME`, exercises OMP extension loading and report publication without submitting a prompt to a model, and does not modify the user's OMP configuration:
 

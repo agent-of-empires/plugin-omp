@@ -19,15 +19,15 @@ mod tests {
             .to_owned()
     }
 
-    /// The pinned host accepts API 21, so the shipped manifest must validate cleanly there.
+    /// The pinned host accepts API 34, so the shipped manifest must validate cleanly there.
     #[test]
     fn manifest_matches_omp_agent_contract() {
         let manifest: PluginManifest = toml::from_str(include_str!("../../../aoe-plugin.toml"))
             .expect("plugin manifest must parse against the pinned AoE schema");
         if let Err(error) = manifest.validate() {
-            panic!("the manifest must validate against the released API 21 host: {error:?}");
+            panic!("the manifest must validate against the pinned API 34 host: {error:?}");
         }
-        assert_eq!(manifest.api_version, 21);
+        assert_eq!(manifest.api_version, 34);
         // Both files are bumped together by release-please, so compare them instead of
         // pinning a literal that goes stale on every release.
         assert_eq!(
@@ -43,6 +43,16 @@ mod tests {
                 "{errors:?}"
             ),
             result => panic!("expected API 20 declarations to be rejected: {result:?}"),
+        }
+        let mut api33 = manifest.clone();
+        api33.api_version = 33;
+        match api33.validate() {
+            Err(ManifestError::Invalid(errors)) => assert!(
+                errors.iter().any(|error| error
+                    .contains("launch.capture.backend = \"extension_sidecar\" requires api_version >= 34")),
+                "{errors:?}"
+            ),
+            result => panic!("expected API 33 to reject the sidecar capture backend: {result:?}"),
         }
         assert!(manifest
             .capabilities
@@ -102,7 +112,7 @@ mod tests {
             })
         );
         let capture = launch.capture.as_ref().expect("capture");
-        assert_eq!(capture.backend, AgentCaptureBackend::Omp);
+        assert_eq!(capture.backend, AgentCaptureBackend::ExtensionSidecar);
         assert_eq!(capture.host, AgentCaptureContext::PaneScoped);
         assert_eq!(capture.sandbox, AgentCaptureContext::PaneScoped);
         assert_eq!(
