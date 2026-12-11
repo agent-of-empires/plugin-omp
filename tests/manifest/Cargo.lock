@@ -14,7 +14,7 @@ dependencies = [
 [[package]]
 name = "aoe-plugin-api"
 version = "1.27.0"
-source = "git+https://github.com/agent-of-empires/agent-of-empires.git?tag=v1.27.0#8a83b702ddf9e80cd219d1407327333e8541f57b"
+source = "git+https://github.com/agent-of-empires/agent-of-empires.git?rev=4d0b4f8adbf0eb3607a973e076f752fa723efff7#4d0b4f8adbf0eb3607a973e076f752fa723efff7"
 dependencies = [
  "regex",
  "semver",
@@ -130,6 +130,7 @@ name = "plugin-omp-manifest-test"
 version = "0.0.0"
 dependencies = [
  "aoe-plugin-api",
+ "regex",
  "serde_json",
  "toml",
 ]
