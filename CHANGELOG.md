@@ -4,6 +4,14 @@ All notable changes to OMP Integration will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.6.1](https://github.com/agent-of-empires/plugin-omp/compare/v0.6.0...v0.6.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **omp:** bridge OMP 19 tool approvals ([c4daf75](https://github.com/agent-of-empires/plugin-omp/commit/c4daf751eac1db844f995c441346e667f431e2e3)), closes [#30](https://github.com/agent-of-empires/plugin-omp/issues/30)
+* **test:** compare manifest version against package.json ([#33](https://github.com/agent-of-empires/plugin-omp/issues/33)) ([60ad8b3](https://github.com/agent-of-empires/plugin-omp/commit/60ad8b375679019517722f3ed2fee8b57cc6b614))
+
 ## [0.6.0] - 2026-11-22
 
 ### Changed
