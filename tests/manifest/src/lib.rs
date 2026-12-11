@@ -8,6 +8,17 @@ mod tests {
         ManifestError, PluginManifest,
     };
 
+    /// The version release-please writes into the OMP extension's package.json.
+    fn extension_version() -> String {
+        let package: serde_json::Value =
+            serde_json::from_str(include_str!("../../../omp-extension/package.json"))
+                .expect("omp-extension/package.json must parse");
+        package["version"]
+            .as_str()
+            .expect("omp-extension/package.json must declare a version")
+            .to_owned()
+    }
+
     /// The pinned host accepts API 34, so the shipped manifest must validate cleanly there.
     #[test]
     fn manifest_matches_omp_agent_contract() {
@@ -17,7 +28,13 @@ mod tests {
             panic!("the manifest must validate against the pinned API 34 host: {error:?}");
         }
         assert_eq!(manifest.api_version, 34);
-        assert_eq!(manifest.version, "0.6.0");
+        // Both files are bumped together by release-please, so compare them instead of
+        // pinning a literal that goes stale on every release.
+        assert_eq!(
+            manifest.version,
+            extension_version(),
+            "aoe-plugin.toml and omp-extension/package.json versions must match"
+        );
         let mut api20 = manifest.clone();
         api20.api_version = 20;
         match api20.validate() {

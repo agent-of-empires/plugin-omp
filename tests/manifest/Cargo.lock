@@ -120,6 +120,7 @@ name = "plugin-omp-manifest-test"
 version = "0.0.0"
 dependencies = [
  "aoe-plugin-api",
+ "serde_json",
  "toml",
 ]
 
