@@ -23,6 +23,11 @@ type Reply = {
 };
 type AskState = { id: string; questions: ExtensionAskDialogQuestion[]; accept: (result: ExtensionAskDialogResult) => boolean };
 type ApprovalState = { id: string; title: string; replyable: boolean };
+type TerminalInputUI = { onTerminalInput(handler: (data: string) => { consume?: boolean } | undefined): () => void };
+type RemoteApproval = { id: string; title: string; answerable: boolean };
+type ApprovalBroker = (approvalId: string, answer: "once" | "deny") => boolean;
+/** OMP 19.4.3+ reports approvals through the runner's broker instead of calling an extension-wrappable `ui.approve`. */
+type BrokerEvent = { approvalId?: string; answerable?: boolean; prompt?: { compact?: string } };
 
 const SNAPSHOT_NAME = "integration-agent-of-empires.omp.json";
 const REPLY_NAME = "integration-agent-of-empires.omp.reply.json";
@@ -228,6 +233,15 @@ export async function observeApproval<T>(nativeApproval: () => Promise<T>, onOpe
   }
 }
 
+/** The keymap query changed names across OMP 18/19; read whichever the runtime exposes. */
+type KeymapQuery = {
+  getKeys?: (action: string) => readonly string[];
+  keysFor?: (action: string) => readonly string[];
+};
+export function keymapKeys(keymap: KeymapQuery, action: string, fallback: readonly string[] = []): string[] {
+  const keys = keymap.keysFor?.(action) ?? keymap.getKeys?.(action) ?? [];
+  return keys.length > 0 ? [...keys] : [...fallback];
+}
 export function nativeApprovalKey(choice: "allow" | "deny" | "allow_always", bindings: readonly string[]): string | undefined {
   if (choice === "allow_always") return undefined;
   const orderedBindings = choice === "deny"
@@ -273,6 +287,8 @@ export default function (pi: ExtensionAPI): void {
   let unlisten: (() => void) | undefined;
   let currentAsk: AskState | undefined;
   let activeApproval: ApprovalState | undefined;
+  let remoteApprovals: RemoteApproval[] = [];
+  let resolveApproval: ApprovalBroker | undefined;
   let approvalQueue: { id: string; title: string }[] = [];
   let approvalBindings: string[] = [];
   let cancelBindings: string[] = [];
@@ -303,10 +319,14 @@ export default function (pi: ExtensionAPI): void {
     void writeSnapshot();
   };
   const publishActivity = (): void => {
+    // Like the OMP 18 UI wrap, an unanswerable approval still keeps the session waiting without a reply prompt.
+    // Skip host-only approvals when an answerable one is also pending; only one prompt fits the schema.
+    const remote = remoteApprovals.find(item => item.answerable) ?? remoteApprovals[0];
     const nextPrompt = currentAsk ? questionPrompt(currentAsk.id, currentAsk.questions)
       : activeApproval?.replyable ? { kind: "approval" as const, id: activeApproval.id, title: activeApproval.title, allow_always: false }
+      : remote?.answerable ? { kind: "approval" as const, id: remote.id, title: remote.title, allow_always: false }
       : null;
-    publish(nextPrompt, currentAsk || activeApproval ? "waiting" : activity);
+    publish(nextPrompt, currentAsk || activeApproval || remote ? "waiting" : activity);
   };
 
   const handleReply = (reply: Reply): boolean => {
@@ -323,6 +343,15 @@ export default function (pi: ExtensionAPI): void {
       unlink(replyPath).catch(() => undefined);
       return true;
     }
+    const remote = reply.response.kind === "approval"
+      ? remoteApprovals.find(item => item.id === reply.prompt_id && item.answerable) : undefined;
+    if (remote && resolveApproval) {
+      // The approve-this-call-only answer keeps the AoE bridge's existing semantics; AoE never asks for session grants.
+      if (!resolveApproval(remote.id, reply.response.choice === "deny" ? "deny" : "once")) return false;
+      handledPromptId = reply.prompt_id;
+      unlink(replyPath).catch(() => undefined);
+      return true;
+    }
     if (reply.response.kind !== "approval" || !activeApproval?.replyable || activeApproval.id !== reply.prompt_id) return false;
     const bindings = reply.response.choice === "allow" ? approvalBindings : cancelBindings;
     const key = nativeApprovalKey(reply.response.choice, bindings);
@@ -335,6 +364,17 @@ export default function (pi: ExtensionAPI): void {
     return true;
   };
 
+  const listenForReplies = (ui: TerminalInputUI): (() => void) => ui.onTerminalInput(data => {
+    if (data !== "\u001b[24~" || !safeDirectorySync(root, uid) || !safeDirectorySync(dir, uid)) return;
+    const reply = readReply(replyPath, uid, currentSnapshot());
+    if (!reply) return;
+    if (handledPromptId === reply.prompt_id) {
+      unlink(replyPath).catch(() => undefined);
+      return { consume: true };
+    }
+    return handleReply(reply) ? { consume: true } : undefined;
+  });
+
   pi.on("session_start", async (_event, ctx) => {
     sessionId = ctx.sessionManager.getSessionId();
     if (!sessionId) return;
@@ -345,13 +385,29 @@ export default function (pi: ExtensionAPI): void {
     } catch { return; }
     try {
       // omp injects its SDK through pi, and that keymap is what the native
-      // approval prompt renders, so the reply uses omp's own keys.
-      const keymap = pi.pi.KeybindingsManager.create();
-      approvalBindings = [...keymap.getKeys("app.approval.approve")];
-      cancelBindings = [...keymap.getKeys("tui.select.cancel")];
+      // approval prompt renders, so the reply uses omp's own keys. OMP 19.2
+      // renamed the query from getKeys to keysFor.
+      const keymap = pi.pi.KeybindingsManager.create() as unknown as KeymapQuery;
+      // An unbound approve action still answers to OMP's fixed chords, so match those.
+      // Cancel has no fixed chord, and guessing one can approve the call when Escape is
+      // bound to approve; an unbound cancel is therefore left unanswered.
+      approvalBindings = keymapKeys(keymap, "app.approval.approve", ["ctrl+enter", "ctrl+q"]);
+      cancelBindings = keymapKeys(keymap, "tui.select.cancel");
     } catch { /* Native approval remains available when key observation fails. */ }
+    const broker = ctx as typeof ctx & { resolveToolApproval?: (approvalId: string, answer: string) => unknown };
+    if (typeof broker.resolveToolApproval === "function") {
+      const resolve = broker.resolveToolApproval.bind(broker);
+      resolveApproval = (approvalId, answer) => resolve(approvalId, answer) === true;
+    }
     const ui = ctx.ui;
-    if (ui.askDialog) {
+    // OMP 19.3+ gives each extension its own UI wrapper (`uiForOwner`) that the host never calls, so
+    // an assignment to ui.approve/ui.askDialog never reaches the prompt. 19.3.0-19.4.2 still emit
+    // approval events, but without the broker fields or a resolver, so this bridge cannot publish or
+    // answer them; their approvals stay native. 19.4.3+ reports approvals through the broker above.
+    // OMP 18 through 19.2 hand handlers the shared UI, so the wrap below stays effective there.
+    // The built-in ask tool renders through formDialog on 19.x, so its questions are not observed;
+    // ui.askDialog prompts follow the wrap and are published only where it is effective.
+    if (!resolveApproval && ui.askDialog) {
       const nativeAsk = ui.askDialog.bind(ui);
       ui.askDialog = observeAskDialog(nativeAsk, {
         open(id, questions, accept) {
@@ -364,7 +420,7 @@ export default function (pi: ExtensionAPI): void {
         },
       });
     }
-    if (ui.approve) {
+    if (!resolveApproval && ui.approve) {
       const nativeApprove = ui.approve.bind(ui);
       ui.approve = (approval, options) => {
         const paired = approvalQueue.length === 1 ? approvalQueue.shift() : undefined;
@@ -381,25 +437,54 @@ export default function (pi: ExtensionAPI): void {
         );
       };
     }
-    unlisten = ui.onTerminalInput(data => {
-      if (data !== "\u001b[24~" || !safeDirectorySync(root, uid) || !safeDirectorySync(dir, uid)) return;
-      const reply = readReply(replyPath, uid, currentSnapshot());
-      if (!reply) return;
-      if (handledPromptId === reply.prompt_id) {
-        unlink(replyPath).catch(() => undefined);
-        return { consume: true };
-      }
-      return handleReply(reply) ? { consume: true } : undefined;
-    });
+    unlisten = listenForReplies(ui);
     await writeSnapshot();
     heartbeat = setInterval(() => void writeSnapshot(), HEARTBEAT_MS);
   });
 
+  // /new, resume and forks switch the session without a fresh session_start; approvals in the new
+  // session carry its id, so the cached id (and the published provider_session_id) must follow it.
+  pi.on("session_switch", (_event, ctx) => {
+    const next = ctx.sessionManager.getSessionId();
+    if (next === sessionId) return;
+    sessionId = next;
+    currentAsk = undefined;
+    activeApproval = undefined;
+    remoteApprovals = [];
+    approvalQueue = [];
+    handledPromptId = undefined;
+    try { unlisten?.(); } catch { /* The previous session's UI is already torn down. */ }
+    unlisten = listenForReplies(ctx.ui);
+    revision++;
+    publishActivity();
+  });
   pi.on("tool_approval_requested", event => {
-    if (event.sessionId === sessionId) approvalQueue.push({ id: event.toolCallId, title: event.reason ?? event.toolName });
+    if (event.sessionId !== sessionId) return;
+    if (!resolveApproval) {
+      // OMP 18 has no resolver: the UI wrap above pairs these with its own calls by tool-call id.
+      approvalQueue.push({ id: event.toolCallId, title: event.reason ?? event.toolName });
+      return;
+    }
+    const brokerEvent = event as typeof event & BrokerEvent;
+    if (!brokerEvent.approvalId) return;
+    remoteApprovals.push({
+      id: brokerEvent.approvalId,
+      title: brokerEvent.prompt?.compact ?? event.reason ?? event.toolName,
+      answerable: brokerEvent.answerable === true,
+    });
+    publishActivity();
   });
   pi.on("tool_approval_resolved", event => {
-    if (event.sessionId === sessionId) approvalQueue = approvalQueue.filter(item => item.id !== event.toolCallId);
+    if (event.sessionId !== sessionId) return;
+    if (!resolveApproval) {
+      approvalQueue = approvalQueue.filter(item => item.id !== event.toolCallId);
+      return;
+    }
+    const brokerEvent = event as typeof event & BrokerEvent;
+    if (!brokerEvent.approvalId) return;
+    const before = remoteApprovals.length;
+    remoteApprovals = remoteApprovals.filter(item => item.id !== brokerEvent.approvalId);
+    if (remoteApprovals.length !== before) publishActivity();
   });
   pi.on("agent_start", () => { activity = "running"; publishActivity(); });
   pi.on("agent_end", event => { activity = event.willContinue ? "running" : "idle"; publishActivity(); });
