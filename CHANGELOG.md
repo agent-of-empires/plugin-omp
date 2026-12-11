@@ -4,6 +4,13 @@ All notable changes to OMP Integration will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.7.0](https://github.com/agent-of-empires/plugin-omp/compare/v0.6.1...v0.7.0) (2026-12-11)
+
+
+### Features
+
+* publish the OMP session id for host-side capture ([#28](https://github.com/agent-of-empires/plugin-omp/issues/28)) ([443ce2a](https://github.com/agent-of-empires/plugin-omp/commit/443ce2ac89580a16f86ae23e001a5118e631e58b))
+
 ## [0.6.1](https://github.com/agent-of-empires/plugin-omp/compare/v0.6.0...v0.6.1) (2026-12-11)
 
 
