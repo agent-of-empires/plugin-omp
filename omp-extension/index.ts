@@ -110,17 +110,6 @@ function readReply(file: string, uid: number, current: Snapshot): Reply | undefi
   } catch { return undefined; }
   finally { if (descriptor !== undefined) closeSync(descriptor); }
 }
-async function ownsSessionId(file: string, uid: number, sessionId: string): Promise<boolean> {
-  let descriptor: number | undefined;
-  try {
-    descriptor = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-    const stat = fstatSync(descriptor);
-    if (!stat.isFile() || stat.uid !== uid || (stat.mode & 0o7777) !== 0o600 || stat.size > 128) return false;
-    return readFileSync(descriptor, "utf8").trim() === sessionId;
-  } catch { return false; }
-  finally { if (descriptor !== undefined) closeSync(descriptor); }
-}
-
 async function writePrivateFile(dir: string, name: string, contents: string): Promise<void> {
   const temporary = path.join(dir, `.${name}.${process.pid}.${randomUUID()}.tmp`);
   try {
@@ -493,7 +482,8 @@ export default function (pi: ExtensionAPI): void {
     unlisten?.();
     await writeQueue;
     if (!safeDirectorySync(root, uid) || !safeDirectorySync(dir, uid)) return;
-    if (await ownsSessionId(sessionIdPath, uid, sessionId)) await unlink(sessionIdPath).catch(() => undefined);
+    // The session id stays: the host flushes it after this process exits, and the
+    // launch-scoped leaf keeps it from ever being read as a later launch's.
     if (await ownsSnapshot(snapshotPath, uid, instanceId, sessionId)) await unlink(snapshotPath).catch(() => undefined);
   });
 }

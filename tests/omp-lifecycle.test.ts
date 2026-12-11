@@ -114,7 +114,8 @@ test("a mounted integration directory receives the session id sidecar", async ()
     // launch it came from or the host ignores it.
     expect(JSON.parse(readFileSync(snapshotPath, "utf8"))).toMatchObject({ launch_id: launchId });
     await Promise.resolve(handlers.get("session_shutdown")?.());
-    expect(existsSync(sessionIdPath)).toBe(false);
+    // The host reads the id after OMP exits, so shutdown leaves it for that flush.
+    expect(readFileSync(sessionIdPath, "utf8")).toBe("provider-session");
     expect(existsSync(snapshotPath)).toBe(false);
   } finally {
     if (previousInstanceId === undefined) delete process.env.AOE_INSTANCE_ID;

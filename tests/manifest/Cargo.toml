@@ -5,8 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-# The agent-of-empires#6060 head, the only host that gates `extension_sidecar`
-# at API 34; re-point at the release that ships it before tagging.
-aoe-plugin-api = { git = "https://github.com/agent-of-empires/agent-of-empires.git", rev = "6e8e67af0f469ba7671ffcd924c6a48b3d568c8d" }
+# v1.27.0, the first release that gates `extension_sidecar` at API 34.
+aoe-plugin-api = { git = "https://github.com/agent-of-empires/agent-of-empires.git", tag = "v1.27.0" }
 toml = "1.1"
 serde_json = "1"
