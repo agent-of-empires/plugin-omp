@@ -222,6 +222,9 @@ mod tests {
                 Some(AgentIntegrationStatus::Running),
             ),
             ("⠋ Working… ⟦esc⟧", Some(AgentIntegrationStatus::Running)),
+            // The interrupt hint must share the loader's line: a loader glyph
+            // on the line above a hint does not read running.
+            ("⠋\nWorking… ⟦esc⟧", None),
             ("esc working", Some(AgentIntegrationStatus::Running)),
             ("Processing… ⟦esc⟧", Some(AgentIntegrationStatus::Running)),
             // A stale countdown under a live modal footer: the footer is declared

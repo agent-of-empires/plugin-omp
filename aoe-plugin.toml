@@ -74,7 +74,7 @@ regex = '(?i)retrying\s+\(\d+/\d+\)\s+in\s+\d+'
 # A loader frame glyph opening a line, plus the interrupt hint on that line.
 [[agent_integrations.detection.pane]]
 status = "running"
-regex = '(?m)^\s*(?:[\x{2800}-\x{28FF}]|[-\\|/])\s+\S.*(?:⟦esc⟧|⟨esc⟩|\[esc\]|\(esc to cancel\))'
+regex = '(?m)^\s*(?:[\x{2800}-\x{28FF}]|[-\\|/])[^\S\r\n]+\S.*(?:⟦esc⟧|⟨esc⟩|\[esc\]|\(esc to cancel\))'
 
 [[agent_integrations.detection.pane]]
 status = "running"
