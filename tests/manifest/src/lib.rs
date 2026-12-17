@@ -29,6 +29,9 @@ mod tests {
             panic!("the manifest must validate against the pinned API 39 host: {error:?}");
         }
         assert_eq!(manifest.api_version, 39);
+        assert_eq!(manifest.aoe_version.as_deref(), Some(">=1.29.0"));
+        assert!(manifest.host_compat("1.29.0").is_ok());
+        assert!(manifest.host_compat("1.28.0").is_err());
         // Both files are bumped together by release-please, so compare them instead of
         // pinning a literal that goes stale on every release.
         assert_eq!(
@@ -225,6 +228,19 @@ mod tests {
             // The interrupt hint must share the loader's line: a loader glyph
             // on the line above a hint does not read running.
             ("⠋\nWorking… ⟦esc⟧", None),
+            // ASCII pipes are not modal borders, and "esc" inside a word is not
+            // the key name.
+            ("| Select a mode | description |", None),
+            ("│ open file │ escape hatch │", None),
+            // Neither false waiting verdict may mask a live loader.
+            (
+                "⠋ Working… ⟦esc⟧\n| Select a mode | description |",
+                Some(AgentIntegrationStatus::Running),
+            ),
+            (
+                "⠋ Working… ⟦esc⟧\n│ open file │ escape hatch │",
+                Some(AgentIntegrationStatus::Running),
+            ),
             ("esc working", Some(AgentIntegrationStatus::Running)),
             ("Processing… ⟦esc⟧", Some(AgentIntegrationStatus::Running)),
             // A stale countdown under a live modal footer: the footer is declared

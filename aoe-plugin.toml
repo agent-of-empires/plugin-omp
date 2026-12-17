@@ -2,6 +2,7 @@ id = "agent-of-empires.omp"
 name = "Oh My Pi Integration"
 version = "0.7.0"
 api_version = 39
+aoe_version = ">=1.29.0"
 description = "OMP-native session status and explicit approval/question replies through AoE's terminal session list. Requires the separately installed OMP runtime plugin."
 capabilities = ["session.integration"]
 
@@ -65,7 +66,7 @@ contains = "enter submit · ↑/↓ scroll"
 
 [[agent_integrations.detection.pane]]
 status = "waiting"
-regex = '(?im)^\s*[│|].*(?:navigate|scroll|select|confirm|open).*(?:esc|⎋|cancel).*[│|]\s*$'
+regex = '(?im)^\s*│.*(?:navigate|scroll|select|confirm|open).*(?:\besc\b|⎋|cancel).*│\s*$'
 
 [[agent_integrations.detection.pane]]
 status = "running"
