@@ -1,5 +1,14 @@
 name: Check OMP releases
 
+# Daily compatibility check against the newest stable OMP release. Every run
+# verifies the published Linux binary and runs the Bun suite and native startup
+# smoke against it. A release that passes but sits outside the declared support
+# range widens the range automatically through a pull request; a release that
+# fails the checks opens or updates an issue for manual compatibility review.
+#
+# Like the release-please PR, a PR opened with GITHUB_TOKEN does not start
+# `pull_request` workflows: close and reopen it so `checks.yml` reports on it.
+
 on:
   schedule:
     - cron: '23 7 * * *'
@@ -15,6 +24,10 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,21 +46,15 @@ jobs:
             echo "::error::Unexpected OMP release tag: $tag"
             exit 1
           fi
-          version="${tag#v}"
-          if VERSION="$version" bun -e 'const p = await Bun.file("omp-extension/package.json").json(); process.exit(Bun.semver.satisfies(process.env.VERSION, p.peerDependencies["@oh-my-pi/pi-coding-agent"]) ? 0 : 1)'; then
-            echo "supported=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::OMP $tag is outside the supported range; review compatibility manually"
-            echo "supported=false" >> "$GITHUB_OUTPUT"
-          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
       - name: Download and verify released OMP
-        if: steps.release.outputs.supported == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/omp"
           gh release download "$TAG" --repo can1357/oh-my-pi --pattern 'omp-linux-x64' --pattern 'SHA256SUMS.txt' --dir "$RUNNER_TEMP/omp"
           cd "$RUNNER_TEMP/omp"
           expected="$(awk '$2 == "omp-linux-x64" || $2 == "*omp-linux-x64" { print $1 }' SHA256SUMS.txt)"
@@ -57,8 +64,69 @@ jobs:
           unset GH_TOKEN
           test "$(./omp-linux-x64 --version)" = "omp/${TAG#v}"
       - name: Run plugin tests and native report smoke
-        if: steps.release.outputs.supported == 'true'
+        id: check
+        env:
+          OMP_BIN: ${{ runner.temp }}/omp/omp-linux-x64
         run: |
           set -euo pipefail
           (cd omp-extension && bun test ../tests)
-          OMP_BIN="$RUNNER_TEMP/omp/omp-linux-x64" ./tests/omp-native-smoke.sh
+          ./tests/omp-native-smoke.sh
+      - name: Widen the supported OMP range
+        if: success()
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: bun scripts/update-omp-compat.ts "$VERSION"
+      - name: Open or update the compatibility PR
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then
+            echo "OMP $VERSION is already inside the supported range."
+            exit 0
+          fi
+          branch="chore/omp-compat"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$branch"
+          git add -A
+          git commit -m "fix(omp): support OMP $VERSION"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --force origin "$branch"
+          title="fix(omp): support OMP $VERSION"
+          body="$(printf '%s\n' \
+            "OMP $VERSION passed the test suite and the native startup smoke against the published Linux binary." \
+            "" \
+            "This widens the supported OMP range in \`aoe-plugin.toml\`, \`omp-extension/package.json\`, the manifest compatibility test, the native smoke, and the README." \
+            "" \
+            "GitHub does not start \`pull_request\` workflows for a PR opened with \`GITHUB_TOKEN\`: close and reopen the PR so \`checks.yml\` reports on it.")"
+          existing="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title "$title" --body "$body"
+          else
+            gh pr create --base main --head "$branch" --title "$title" --body "$body"
+          fi
+      - name: Report an incompatible OMP release
+        if: failure() && steps.check.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+          TAG: ${{ steps.release.outputs.tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="OMP $VERSION compatibility check failed"
+          body="$(printf '%s\n' \
+            "The daily OMP release check failed against $TAG ($RUN_URL)." \
+            "" \
+            "The test suite or the native startup smoke did not pass with the published Linux binary, so the supported range was not widened." \
+            "" \
+            "Review the OMP extension API changes for $VERSION. Once the extension is compatible, update the range in \`aoe-plugin.toml\`, \`omp-extension/package.json\`, the manifest compatibility test, the native smoke, and the README (or run \`bun scripts/update-omp-compat.ts ${VERSION#v}\`).")"
+          existing="$(gh issue list --state open --search "in:title \"$title\"" --limit 100 --json number,title | jq -r --arg t "$title" '.[] | select(.title == $t) | .number' | head -n1)"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

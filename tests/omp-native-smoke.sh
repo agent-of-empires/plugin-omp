@@ -27,7 +27,7 @@ cleanup() {
   rm -f "$hook_dir/integration-agent-of-empires.omp.json" "$hook_dir/integration-agent-of-empires.omp.reply.json"
   rmdir "$hook_dir" 2>/dev/null || true
   rmdir "$hook_root" 2>/dev/null || true
-  rm -rf "$tmp_home"
+  rm -rf "$tmp_home" || true
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
