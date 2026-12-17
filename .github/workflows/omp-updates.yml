@@ -1,10 +1,12 @@
 name: Check OMP releases
 
-# Daily compatibility check against the newest stable OMP release. Every run
-# verifies the published Linux binary and runs the Bun suite and native startup
-# smoke against it. A release that passes but sits outside the declared support
-# range widens the range automatically through a pull request; a release that
-# fails the checks opens or updates an issue for manual compatibility review.
+# Daily compatibility check against the newest stable OMP release. The verify
+# job downloads the published Linux binary, stages the widened range in its
+# working tree, and runs the Bun suite, the manifest test, and the native
+# startup smoke against that candidate tree. The publish job then repeats the
+# same deterministic range update on a fresh read-only checkout, using write
+# credentials without running the downloaded binary. A failed verification
+# opens or updates an issue for manual compatibility review instead.
 #
 # Like the release-please PR, a PR opened with GITHUB_TOKEN does not start
 # `pull_request` workflows: close and reopen it so `checks.yml` reports on it.
@@ -23,11 +25,12 @@ concurrency:
 
 jobs:
   verify:
+    name: Verify newest OMP release
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      issues: write
-      pull-requests: write
+      contents: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,24 +66,43 @@ jobs:
           chmod +x omp-linux-x64
           unset GH_TOKEN
           test "$(./omp-linux-x64 --version)" = "omp/${TAG#v}"
-      - name: Run plugin tests and native report smoke
-        id: check
+      - name: Stage the candidate supported range
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: bun scripts/update-omp-compat.ts "$VERSION"
+      - name: Run plugin tests, manifest test, and native report smoke
         env:
           OMP_BIN: ${{ runner.temp }}/omp/omp-linux-x64
         run: |
           set -euo pipefail
           (cd omp-extension && bun test ../tests)
+          cargo test --locked --manifest-path tests/manifest/Cargo.toml
           ./tests/omp-native-smoke.sh
-      - name: Widen the supported OMP range
-        if: success()
+
+  publish:
+    name: Publish compatibility update
+    needs: verify
+    if: needs.verify.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Stage the verified range
         env:
-          VERSION: ${{ steps.release.outputs.version }}
+          VERSION: ${{ needs.verify.outputs.version }}
         run: bun scripts/update-omp-compat.ts "$VERSION"
       - name: Open or update the compatibility PR
-        if: success()
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.release.outputs.version }}
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -euo pipefail
           if git diff --quiet; then
@@ -97,7 +119,7 @@ jobs:
           git push --force origin "$branch"
           title="fix(omp): support OMP $VERSION"
           body="$(printf '%s\n' \
-            "OMP $VERSION passed the test suite and the native startup smoke against the published Linux binary." \
+            "OMP $VERSION passed the test suite, the manifest test, and the native startup smoke against the published Linux binary." \
             "" \
             "This widens the supported OMP range in \`aoe-plugin.toml\`, \`omp-extension/package.json\`, the manifest compatibility test, the native smoke, and the README." \
             "" \
@@ -108,8 +130,29 @@ jobs:
           else
             gh pr create --base main --head "$branch" --title "$title" --body "$body"
           fi
-      - name: Report an incompatible OMP release
-        if: failure() && steps.check.outcome == 'failure'
+
+  report:
+    name: Report failed compatibility check
+    needs: verify
+    if: needs.verify.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Find latest stable release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(gh api repos/can1357/oh-my-pi/releases/latest --jq .tag_name)"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected OMP release tag: $tag"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+      - name: Open or update the compatibility issue
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.release.outputs.version }}
@@ -121,12 +164,12 @@ jobs:
           body="$(printf '%s\n' \
             "The daily OMP release check failed against $TAG ($RUN_URL)." \
             "" \
-            "The test suite or the native startup smoke did not pass with the published Linux binary, so the supported range was not widened." \
+            "The test suite, the manifest test, or the native startup smoke did not pass with the published Linux binary, so the supported range was not widened." \
             "" \
-            "Review the OMP extension API changes for $VERSION. Once the extension is compatible, update the range in \`aoe-plugin.toml\`, \`omp-extension/package.json\`, the manifest compatibility test, the native smoke, and the README (or run \`bun scripts/update-omp-compat.ts ${VERSION#v}\`).")"
+            "Review the OMP extension API changes for $VERSION. Once the extension is compatible, update the range in \`aoe-plugin.toml\`, \`omp-extension/package.json\`, the manifest compatibility test, the native smoke, and the README (or run \`bun scripts/update-omp-compat.ts ${VERSION}\`).")"
           existing="$(gh issue list --state open --search "in:title \"$title\"" --limit 100 --json number,title | jq -r --arg t "$title" '.[] | select(.title == $t) | .number' | head -n1)"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
           else
-            gh issue create --title "$title" --body "$body"
+            gh issue create --title "$title" --body "$body" --label needs-triage
           fi

@@ -47,7 +47,7 @@ Set `OMP_BIN` to the command or path of an installed supported OMP release when 
 
 ### OMP release updates
 
-`.github/workflows/omp-updates.yml` checks the latest stable [OMP release](https://github.com/can1357/oh-my-pi/releases) daily or on manual dispatch. It verifies the published Linux binary checksum and runs the full Bun suite and native startup smoke against that release. When a release passes but is outside the declared support range, the workflow runs `scripts/update-omp-compat.ts` to widen the range in the manifest, the extension peer requirement, the manifest compatibility test, the native smoke, and this README, then opens or updates the `chore/omp-compat` pull request. When a release fails the checks, it opens or updates an issue for manual compatibility review. The smoke does not exercise interactive replies.
+`.github/workflows/omp-updates.yml` checks the latest stable [OMP release](https://github.com/can1357/oh-my-pi/releases) daily or on manual dispatch. It verifies the published Linux binary checksum, runs `scripts/update-omp-compat.ts` to stage a widened range in the working tree, and runs the full Bun suite, the manifest test, and the native startup smoke against that candidate tree. When a release passes, a separate job without the downloaded binary opens or updates the `chore/omp-compat` pull request with the same range change in the manifest, the extension peer requirement, the manifest compatibility test, the native smoke, and this README. When a release fails the checks, it opens or updates an issue for manual compatibility review. The smoke does not exercise interactive replies.
 
 To widen the range for a release you verified by hand, run `bun scripts/update-omp-compat.ts <version>`.
 
