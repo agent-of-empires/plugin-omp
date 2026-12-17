@@ -30,6 +30,7 @@ jobs:
     permissions:
       contents: read
     outputs:
+      tag: ${{ steps.release.outputs.tag }}
       version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@v4
@@ -134,39 +135,35 @@ jobs:
   report:
     name: Report failed compatibility check
     needs: verify
-    if: needs.verify.result == 'failure'
+    if: failure() && needs.verify.result == 'failure'
     runs-on: ubuntu-latest
     permissions:
       issues: write
     steps:
-      - name: Find latest stable release
-        id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tag="$(gh api repos/can1357/oh-my-pi/releases/latest --jq .tag_name)"
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Unexpected OMP release tag: $tag"
-            exit 1
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
       - name: Open or update the compatibility issue
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.release.outputs.version }}
-          TAG: ${{ steps.release.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          TAG: ${{ needs.verify.outputs.tag }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          title="OMP $VERSION compatibility check failed"
-          body="$(printf '%s\n' \
-            "The daily OMP release check failed against $TAG ($RUN_URL)." \
-            "" \
-            "The test suite, the manifest test, or the native startup smoke did not pass with the published Linux binary, so the supported range was not widened." \
-            "" \
-            "Review the OMP extension API changes for $VERSION. Once the extension is compatible, update the range in \`aoe-plugin.toml\`, \`omp-extension/package.json\`, the manifest compatibility test, the native smoke, and the README (or run \`bun scripts/update-omp-compat.ts ${VERSION}\`).")"
+          if [ -n "$VERSION" ]; then
+            title="OMP $VERSION compatibility check failed"
+            body="$(printf '%s\n' \
+              "The daily OMP release check failed against $TAG ($RUN_URL)." \
+              "" \
+              "The test suite, the manifest test, or the native startup smoke did not pass with the published Linux binary, so the supported range was not widened." \
+              "" \
+              "Review the OMP extension API changes for $VERSION. Once the extension is compatible, update the range in \`aoe-plugin.toml\`, \`omp-extension/package.json\`, the manifest compatibility test, the native smoke, and the README (or run \`bun scripts/update-omp-compat.ts ${VERSION}\`).")"
+          else
+            title="OMP release check setup failed"
+            body="$(printf '%s\n' \
+              "The daily OMP release check failed before it selected a stable OMP release ($RUN_URL)." \
+              "" \
+              "No OMP release was verified, so the supported range was not changed. Review the run log.")"
+          fi
           existing="$(gh issue list --state open --search "in:title \"$title\"" --limit 100 --json number,title | jq -r --arg t "$title" '.[] | select(.title == $t) | .number' | head -n1)"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
