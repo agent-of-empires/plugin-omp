@@ -20,15 +20,15 @@ mod tests {
             .to_owned()
     }
 
-    /// The pinned host accepts API 39, so the shipped manifest must validate cleanly there.
+    /// The pinned host accepts API 46, so the shipped manifest must validate cleanly there.
     #[test]
     fn manifest_matches_omp_agent_contract() {
         let manifest: PluginManifest = toml::from_str(include_str!("../../../aoe-plugin.toml"))
             .expect("plugin manifest must parse against the pinned AoE schema");
         if let Err(error) = manifest.validate() {
-            panic!("the manifest must validate against the pinned API 39 host: {error:?}");
+            panic!("the manifest must validate against the pinned API 46 host: {error:?}");
         }
-        assert_eq!(manifest.api_version, 39);
+        assert_eq!(manifest.api_version, 46);
         assert_eq!(manifest.aoe_version.as_deref(), Some(">=1.29.0"));
         assert!(manifest.host_compat("1.29.0").is_ok());
         assert!(manifest.host_compat("1.28.0").is_err());
@@ -43,9 +43,7 @@ mod tests {
         api20.api_version = 20;
         match api20.validate() {
             Err(ManifestError::Invalid(errors)) => assert!(
-                errors
-                    .iter()
-                    .any(|error| error.contains("declarations require api_version >= 21")),
+                errors.iter().any(|error| error.contains("declarations require api_version >= 21")),
                 "{errors:?}"
             ),
             result => panic!("expected API 20 declarations to be rejected: {result:?}"),
@@ -54,12 +52,19 @@ mod tests {
         api38.api_version = 38;
         match api38.validate() {
             Err(ManifestError::Invalid(errors)) => assert!(
-                errors
-                    .iter()
-                    .any(|error| error.contains("detection.pane requires api_version >= 39")),
+                errors.iter().any(|error| error.contains("detection.pane requires api_version >= 39")),
                 "{errors:?}"
             ),
             result => panic!("expected API 38 to reject the pane rules: {result:?}"),
+        }
+        let mut api45 = manifest.clone();
+        api45.api_version = 45;
+        match api45.validate() {
+            Err(ManifestError::Invalid(errors)) => assert!(
+                errors.iter().any(|error| error.contains("extension requires api_version >= 46")),
+                "{errors:?}"
+            ),
+            result => panic!("expected API 45 to reject the extension declaration: {result:?}"),
         }
         assert!(manifest
             .capabilities
@@ -72,18 +77,20 @@ mod tests {
         assert_eq!(integration.command.as_deref(), Some("omp"));
         assert!(integration.replies);
         for version in [
-            "18.10.4", "18.11.1", "18.11.2", "18.11.3", "18.16.0", "18.17.0", "18.99.99", "19.0.0",
-            "19.0.1", "19.99.99",
+            "18.10.4",
+            "18.11.1",
+            "18.11.2",
+            "18.11.3",
+            "18.16.0",
+            "18.17.0",
+            "18.99.99",
+            "19.0.0",
+            "19.0.1",
+            "19.99.99",
         ] {
             assert!(integration.provider_compat(version).is_ok(), "{version}");
         }
-        for version in [
-            "18.10.3",
-            "20.0.0",
-            "19.0.1-rc.1",
-            "18.17.0-rc.1",
-            "invalid",
-        ] {
+        for version in ["18.10.3", "20.0.0", "19.0.1-rc.1", "18.17.0-rc.1", "invalid"] {
             assert!(integration.provider_compat(version).is_err(), "{version}");
         }
         let launch = integration.launch.as_ref().expect("launch");
@@ -120,6 +127,18 @@ mod tests {
         assert_eq!(capture.backend, AgentCaptureBackend::ExtensionSidecar);
         assert_eq!(capture.host, AgentCaptureContext::PaneScoped);
         assert_eq!(capture.sandbox, AgentCaptureContext::PaneScoped);
+        let extension = integration.extension.as_ref().expect("extension");
+        assert_eq!(extension.config_dir, ".omp/agent");
+        assert_eq!(
+            extension.config_dir_env_var.as_deref(),
+            Some("PI_CODING_AGENT_DIR")
+        );
+        assert_eq!(extension.files.len(), 1);
+        assert_eq!(extension.files[0].source, "omp-extension/index.ts");
+        assert_eq!(
+            extension.files[0].target,
+            "extensions/agent-of-empires-omp.ts"
+        );
         let detection = integration.detection.as_ref().expect("detection");
         assert_eq!(detection.mode, AgentDetectionMode::NativeOrPane);
         let pane = detection.pane.as_deref().expect("pane rules");

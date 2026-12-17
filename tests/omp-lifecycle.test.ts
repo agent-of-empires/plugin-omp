@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import ompExtension, { integrationDirectory } from "../omp-extension/index.ts";
@@ -48,6 +48,7 @@ test("native lifecycle events publish running and idle schema-1 snapshots", asyn
       ui: { onTerminalInput: () => () => {} },
     });
     const started = JSON.parse(readFileSync(reportPath, "utf8")) as StatusReport;
+    expect(statSync(reportPath).mode & 0o777).toBe(0o600);
     expect(started).toMatchObject({
       schema_version: 1,
       instance_id: instanceId,
@@ -110,6 +111,9 @@ test("a mounted integration directory receives the session id sidecar", async ()
     });
     expect(readFileSync(sessionIdPath, "utf8")).toBe("provider-session");
     expect(readFileSync(snapshotPath, "utf8")).toContain("provider-session");
+    // A rootful sandbox writes as container root; a non-root host reads 0644 files.
+    expect(statSync(sessionIdPath).mode & 0o777).toBe(0o644);
+    expect(statSync(snapshotPath).mode & 0o777).toBe(0o644);
     // A sandboxed provider's pid is a container pid, so the report must name the
     // launch it came from or the host ignores it.
     expect(JSON.parse(readFileSync(snapshotPath, "utf8"))).toMatchObject({ launch_id: launchId });

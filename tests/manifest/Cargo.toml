@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-# v1.29.0, the first release that accepts API 39 and `detection.pane`.
+# v1.29.0, the first release that accepts API 46 (pane rules and the extension declaration).
 aoe-plugin-api = { git = "https://github.com/agent-of-empires/agent-of-empires.git", tag = "v1.29.0" }
 toml = "1.1"
 regex = "1"

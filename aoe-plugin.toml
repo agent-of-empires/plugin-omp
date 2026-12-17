@@ -1,9 +1,9 @@
 id = "agent-of-empires.omp"
 name = "Oh My Pi Integration"
 version = "0.7.0"
-api_version = 39
+api_version = 46
 aoe_version = ">=1.29.0"
-description = "OMP-native session status and explicit approval/question replies through AoE's terminal session list. Requires the separately installed OMP runtime plugin."
+description = "OMP-native session status and explicit approval/question replies through AoE's terminal session list. Includes the companion OMP runtime extension."
 capabilities = ["session.integration"]
 
 [[agent_integrations]]
@@ -33,6 +33,14 @@ flag = "--resume"
 backend = "extension_sidecar"
 host = "pane_scoped"
 sandbox = "pane_scoped"
+
+[agent_integrations.extension]
+config_dir = ".omp/agent"
+config_dir_env_var = "PI_CODING_AGENT_DIR"
+
+[[agent_integrations.extension.files]]
+source = "omp-extension/index.ts"
+target = "extensions/agent-of-empires-omp.ts"
 
 [agent_integrations.detection]
 # A fresh report decides status whenever the extension has published one. These

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import ompExtension, { ensurePrivateDirectories, integrationDirectory, integrationPaths, keymapKeys, nativeApprovalKey, observeApproval, observeAskDialog, sessionIdLeaf, validateReply } from "../omp-extension/index.ts";
+import ompExtension, { ensurePrivateDirectories, integrationDirectory, integrationPaths, keymapKeys, nativeApprovalKey, observeApproval, observeAskDialog, sessionIdLeaf, usesMountedIntegrationDirectory, validateReply } from "../omp-extension/index.ts";
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -178,8 +178,27 @@ test("provider creates owner-only directories and uses the shared /tmp hook path
   }
 });
 
+test("sandboxed directories accept the runtime parent and the host-owned mount", async () => {
+  const uid = process.getuid();
+  const scratch = mkdtempSync(path.join(tmpdir(), "aoe-omp-sandbox-"));
+  const root = path.join(scratch, "aoe-hooks");
+  const dir = path.join(root, "instance-a");
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(root, 0o755);
+    expect(await ensurePrivateDirectories(root, dir, uid, true)).toBe(true);
+    chmodSync(dir, 0o755);
+    expect(await ensurePrivateDirectories(root, dir, uid, true)).toBe(false);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test("the launch's mounted directory wins over the uid-derived hook path", () => {
   const uid = process.getuid();
+  expect(usesMountedIntegrationDirectory({})).toBe(false);
+  expect(usesMountedIntegrationDirectory({ AOE_INTEGRATION_DIR: "relative/instance-a" })).toBe(false);
+  expect(usesMountedIntegrationDirectory({ AOE_INTEGRATION_DIR: "/tmp/aoe-hooks/instance-a" })).toBe(true);
   expect(integrationPaths({}, uid, "instance-a")).toEqual({
     root: `/tmp/aoe-hooks-${uid}`,
     dir: `/tmp/aoe-hooks-${uid}/instance-a`,

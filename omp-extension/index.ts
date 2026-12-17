@@ -92,29 +92,34 @@ function questionPrompt(id: string, questions: ExtensionAskDialogQuestion[]): Pr
   })) };
 }
 
-function safeDirectorySync(dir: string, uid: number): boolean {
+function safeDirectorySync(dir: string, uid: number, sandboxed = false, parent = false): boolean {
   try {
     const stat = lstatSync(dir);
-    return stat.isDirectory() && !stat.isSymbolicLink() && stat.uid === uid && (stat.mode & 0o7777) === 0o700;
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+    // A sandboxed provider sees the host-owned mount as another uid. The parent
+    // is created by the container runtime and is not the private host directory.
+    if (sandboxed && parent) return true;
+    return (stat.mode & 0o7777) === 0o700 && (sandboxed || stat.uid === uid);
   } catch { return false; }
 }
 
-function readReply(file: string, uid: number, current: Snapshot): Reply | undefined {
+function readReply(file: string, uid: number, current: Snapshot, sandboxed = false): Reply | undefined {
   let descriptor: number | undefined;
   try {
     descriptor = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
     const stat = fstatSync(descriptor);
-    if (!stat.isFile() || stat.uid !== uid || (stat.mode & 0o7777) !== 0o600 || stat.size > MAX_REPLY_BYTES) return undefined;
+    // The host writes the reply as its own uid; a rootful sandbox reads it as root.
+    if (!stat.isFile() || (!sandboxed && stat.uid !== uid) || (stat.mode & 0o7777) !== 0o600 || stat.size > MAX_REPLY_BYTES) return undefined;
     const value: unknown = JSON.parse(readFileSync(descriptor, "utf8"));
     return validateReply(value, current) ? value : undefined;
   } catch { return undefined; }
   finally { if (descriptor !== undefined) closeSync(descriptor); }
 }
-async function writePrivateFile(dir: string, name: string, contents: string): Promise<void> {
+async function writePrivateFile(dir: string, name: string, contents: string, mode: number): Promise<void> {
   const temporary = path.join(dir, `.${name}.${process.pid}.${randomUUID()}.tmp`);
   try {
-    const file = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
-    try { await file.writeFile(contents, "utf8"); await file.sync(); } finally { await file.close(); }
+    const file = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, mode);
+    try { await file.chmod(mode); await file.writeFile(contents, "utf8"); await file.sync(); } finally { await file.close(); }
     await rename(temporary, path.join(dir, name));
   } catch (error) {
     await unlink(temporary).catch(() => undefined);
@@ -122,22 +127,24 @@ async function writePrivateFile(dir: string, name: string, contents: string): Pr
   }
 }
 
-async function ownsSnapshot(file: string, uid: number, instanceId: string, sessionId: string): Promise<boolean> {
+async function ownsSnapshot(file: string, uid: number, instanceId: string, sessionId: string, sandboxed = false): Promise<boolean> {
   let descriptor: number | undefined;
   try {
     descriptor = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
     const stat = fstatSync(descriptor);
-    if (!stat.isFile() || stat.uid !== uid || (stat.mode & 0o7777) !== 0o600 || stat.size > MAX_REPLY_BYTES) return false;
+    const mode = stat.mode & 0o7777;
+    const modeOk = mode === 0o600 || (sandboxed && mode === 0o644);
+    if (!stat.isFile() || stat.uid !== uid || !modeOk || stat.size > MAX_REPLY_BYTES) return false;
     const value: unknown = JSON.parse(readFileSync(descriptor, "utf8"));
     return isRecord(value) && value.instance_id === instanceId && value.provider_session_id === sessionId && value.writer_pid === process.pid;
   } catch { return false; }
   finally { if (descriptor !== undefined) closeSync(descriptor); }
 }
-export async function ensurePrivateDirectories(root: string, dir: string, uid: number): Promise<boolean> {
-  for (const directory of [root, dir]) {
+export async function ensurePrivateDirectories(root: string, dir: string, uid: number, sandboxed = false): Promise<boolean> {
+  for (const [index, directory] of [root, dir].entries()) {
     try { await mkdir(directory, { mode: 0o700 }); }
     catch (error) { if (!isRecord(error) || error.code !== "EEXIST") return false; }
-    if (!safeDirectorySync(directory, uid)) return false;
+    if (!safeDirectorySync(directory, uid, sandboxed, index === 0)) return false;
   }
   return true;
 }
@@ -146,9 +153,13 @@ export function integrationDirectory(uid: number, instanceId: string): string {
   return path.join("/tmp", `aoe-hooks-${uid}`, instanceId);
 }
 
-export function integrationPaths(env: NodeJS.ProcessEnv, uid: number, instanceId: string): { root: string; dir: string } {
+export function usesMountedIntegrationDirectory(env: NodeJS.ProcessEnv): boolean {
   const configured = env[INTEGRATION_DIR_ENV]?.trim();
-  const dir = configured && path.isAbsolute(configured) ? configured : integrationDirectory(uid, instanceId);
+  return Boolean(configured && path.isAbsolute(configured));
+}
+
+export function integrationPaths(env: NodeJS.ProcessEnv, uid: number, instanceId: string): { root: string; dir: string } {
+  const dir = usesMountedIntegrationDirectory(env) ? env[INTEGRATION_DIR_ENV]!.trim() : integrationDirectory(uid, instanceId);
   return { root: path.dirname(dir), dir };
 }
 
@@ -262,6 +273,10 @@ export default function (pi: ExtensionAPI): void {
   const instanceId = resolveInstanceId();
   if (!instanceId || typeof process.getuid !== "function") return;
   const uid = process.getuid();
+  const sandboxed = usesMountedIntegrationDirectory(process.env);
+  // A rootful sandbox writes as container root; the host may be non-root, so the
+  // report and session id must be 0644 there. The host-owned directory stays 0700.
+  const fileMode = sandboxed ? 0o644 : 0o600;
   const { root, dir } = integrationPaths(process.env, uid, instanceId);
   const snapshotPath = path.join(dir, SNAPSHOT_NAME);
   const replyPath = path.join(dir, REPLY_NAME);
@@ -291,9 +306,9 @@ export default function (pi: ExtensionAPI): void {
   // it without parsing OMP's own store. Rewritten with the heartbeat to stay
   // fresh for every reader that bounds the sidecar's age.
   const writeFiles = async (): Promise<void> => {
-    if (!(await ensurePrivateDirectories(root, dir, uid))) return;
-    await writePrivateFile(dir, SNAPSHOT_NAME, JSON.stringify(currentSnapshot()));
-    if (sessionId) await writePrivateFile(dir, path.basename(sessionIdPath), sessionId);
+    if (!(await ensurePrivateDirectories(root, dir, uid, sandboxed))) return;
+    await writePrivateFile(dir, SNAPSHOT_NAME, JSON.stringify(currentSnapshot()), fileMode);
+    if (sessionId) await writePrivateFile(dir, path.basename(sessionIdPath), sessionId, fileMode);
     try { const directory = await open(dir, constants.O_RDONLY); await directory.sync(); await directory.close(); } catch { /* best effort */ }
   };
   const writeSnapshot = (): Promise<void> => {
@@ -354,8 +369,8 @@ export default function (pi: ExtensionAPI): void {
   };
 
   const listenForReplies = (ui: TerminalInputUI): (() => void) => ui.onTerminalInput(data => {
-    if (data !== "\u001b[24~" || !safeDirectorySync(root, uid) || !safeDirectorySync(dir, uid)) return;
-    const reply = readReply(replyPath, uid, currentSnapshot());
+    if (data !== "\u001b[24~" || !safeDirectorySync(root, uid, sandboxed, true) || !safeDirectorySync(dir, uid, sandboxed)) return;
+    const reply = readReply(replyPath, uid, currentSnapshot(), sandboxed);
     if (!reply) return;
     if (handledPromptId === reply.prompt_id) {
       unlink(replyPath).catch(() => undefined);
@@ -481,9 +496,9 @@ export default function (pi: ExtensionAPI): void {
     clearInterval(heartbeat);
     unlisten?.();
     await writeQueue;
-    if (!safeDirectorySync(root, uid) || !safeDirectorySync(dir, uid)) return;
+    if (!safeDirectorySync(root, uid, sandboxed, true) || !safeDirectorySync(dir, uid, sandboxed)) return;
     // The session id stays: the host flushes it after this process exits, and the
     // launch-scoped leaf keeps it from ever being read as a later launch's.
-    if (await ownsSnapshot(snapshotPath, uid, instanceId, sessionId)) await unlink(snapshotPath).catch(() => undefined);
+    if (await ownsSnapshot(snapshotPath, uid, instanceId, sessionId, sandboxed)) await unlink(snapshotPath).catch(() => undefined);
   });
 }
