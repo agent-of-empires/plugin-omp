@@ -1,8 +1,9 @@
 id = "agent-of-empires.omp"
 name = "Oh My Pi Integration"
-version = "0.7.0"
-api_version = 34
-description = "OMP-native session status and explicit approval/question replies through AoE's terminal session list. Requires the separately installed OMP runtime plugin."
+version = "0.8.1"
+api_version = 46
+aoe_version = ">=1.29.0"
+description = "OMP-native session status and explicit approval/question replies through AoE's terminal session list. Includes the companion OMP runtime extension."
 capabilities = ["session.integration"]
 
 [[agent_integrations]]
@@ -33,5 +34,61 @@ backend = "extension_sidecar"
 host = "pane_scoped"
 sandbox = "pane_scoped"
 
+[agent_integrations.extension]
+config_dir = ".omp/agent"
+config_dir_env_var = "PI_CODING_AGENT_DIR"
+
+[[agent_integrations.extension.files]]
+source = "omp-extension/index.ts"
+target = "extensions/agent-of-empires-omp.ts"
+
 [agent_integrations.detection]
-mode = "native_only"
+# A fresh report decides status whenever the extension has published one. These
+# rules read the pane whenever that report is missing or stale.
+mode = "native_or_pane"
+
+[[agent_integrations.detection.pane]]
+status = "error"
+contains = "error: retry budget exhausted"
+
+[[agent_integrations.detection.pane]]
+status = "error"
+contains = "error: retry failed after"
+
+# An ask panel, an approval dialog and a selector all end in a modal footer.
+[[agent_integrations.detection.pane]]
+status = "waiting"
+contains = "current prompt to answer"
+
+[[agent_integrations.detection.pane]]
+status = "waiting"
+contains = "enter select · n note"
+
+[[agent_integrations.detection.pane]]
+status = "waiting"
+contains = "space toggle · enter "
+
+[[agent_integrations.detection.pane]]
+status = "waiting"
+contains = "enter submit · ↑/↓ scroll"
+
+[[agent_integrations.detection.pane]]
+status = "waiting"
+regex = '(?im)^\s*│.*(?:navigate|scroll|select|confirm|open).*(?:\besc\b|⎋|cancel).*│\s*$'
+
+[[agent_integrations.detection.pane]]
+status = "running"
+regex = '(?i)retrying\s+\(\d+/\d+\)\s+in\s+\d+'
+
+# A loader frame glyph opening a line, plus the interrupt hint on that line.
+[[agent_integrations.detection.pane]]
+status = "running"
+regex = '(?m)^\s*(?:[\x{2800}-\x{28FF}]|[-\\|/])[^\S\r\n]+\S.*(?:⟦esc⟧|⟨esc⟩|\[esc\]|\(esc to cancel\))'
+
+[[agent_integrations.detection.pane]]
+status = "running"
+regex = '(?im)^\s*(?:⎋|esc)\s+working(?:…|\.\.\.)?\s*$'
+
+[[agent_integrations.detection.pane]]
+status = "running"
+regex = '(?im)^\s*processing…\s+⟦esc⟧\s*$'
