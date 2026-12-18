@@ -4,6 +4,13 @@ All notable changes to OMP Integration will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.8.1](https://github.com/agent-of-empires/plugin-omp/compare/v0.7.0...v0.8.1) (2026-12-18)
+
+
+### Features
+
+* declare the pane fallback at API 39 ([#32](https://github.com/agent-of-empires/plugin-omp/issues/32)) ([e8b8f4a](https://github.com/agent-of-empires/plugin-omp/commit/e8b8f4a19597c291c68ef578e327d2fbad2e7a4d))
+
 ## [0.7.0](https://github.com/agent-of-empires/plugin-omp/compare/v0.6.1...v0.7.0) (2026-12-11)
 
 
