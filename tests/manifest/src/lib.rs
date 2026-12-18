@@ -153,6 +153,8 @@ mod tests {
             AgentIntegrationStatus::Waiting,
             AgentIntegrationStatus::Waiting,
             AgentIntegrationStatus::Waiting,
+            AgentIntegrationStatus::Waiting,
+            AgentIntegrationStatus::Waiting,
             AgentIntegrationStatus::Running,
             AgentIntegrationStatus::Running,
             AgentIntegrationStatus::Running,
@@ -239,6 +241,21 @@ mod tests {
                 "│ ↑/↓ navigate · esc cancel │",
                 Some(AgentIntegrationStatus::Waiting),
             ),
+            // OMP 19.5 ask-form footers, with fixed words around themed keys.
+            (
+                "⏎ submit · n note · ↑/↓ move · ⇥ next field · ⎋ composer",
+                Some(AgentIntegrationStatus::Waiting),
+            ),
+            (
+                "␣ toggle · ⏎ next · n note · ↑/↓ move · ⇥ next field · ⎋ composer",
+                Some(AgentIntegrationStatus::Waiting),
+            ),
+            (
+                "↑/↓ highlight · ⏎ choose · n note · ⎋ close",
+                Some(AgentIntegrationStatus::Waiting),
+            ),
+            // The footer words alone, without the form's key hints, are not a prompt.
+            ("move composer submit", None),
             (
                 "retrying (2/3) in 30s",
                 Some(AgentIntegrationStatus::Running),

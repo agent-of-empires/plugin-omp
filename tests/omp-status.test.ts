@@ -69,6 +69,22 @@ async function withReporter(run: (reporter: {
   }
 }
 
+test("the built-in ask tool reports waiting until its question closes", async () => {
+  await withReporter(async ({ emit, change }) => {
+    const waiting = await change(() => emit("tool_execution_start", {
+      type: "tool_execution_start", toolCallId: "ask-1", toolName: "ask",
+      args: { questions },
+    }));
+    expect(waiting).toMatchObject({ status: "waiting", prompt: null });
+    // A question still holds the session waiting when the turn reports an end.
+    expect((await change(() => emit("agent_end"))).status).toBe("waiting");
+    expect(await change(() => emit("tool_execution_end", {
+      type: "tool_execution_end", toolCallId: "ask-1", toolName: "ask",
+      result: {}, isError: false,
+    }))).toMatchObject({ status: "idle", prompt: null });
+  });
+});
+
 test("nonterminal ends keep automatic continuations and background work running", async () => {
   await withReporter(async ({ emit, change }) => {
     for (const end of [{ willContinue: true }, { willContinue: true, awaitingAsyncWork: true }]) {

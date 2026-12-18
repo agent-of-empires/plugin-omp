@@ -293,6 +293,10 @@ export default function (pi: ExtensionAPI): void {
   let activeApproval: ApprovalState | undefined;
   let remoteApprovals: RemoteApproval[] = [];
   let resolveApproval: ApprovalBroker | undefined;
+  // The built-in ask tool renders through formDialog from OMP 18.18.3 and on
+  // 19.x, which the per-extension UI wrapper cannot observe. Its tool call
+  // lifecycle is visible on every supported runtime, so track in-flight calls.
+  const pendingAsks = new Set<string>();
   let approvalQueue: { id: string; title: string }[] = [];
   let approvalBindings: string[] = [];
   let cancelBindings: string[] = [];
@@ -326,11 +330,12 @@ export default function (pi: ExtensionAPI): void {
     // Like the OMP 18 UI wrap, an unanswerable approval still keeps the session waiting without a reply prompt.
     // Skip host-only approvals when an answerable one is also pending; only one prompt fits the schema.
     const remote = remoteApprovals.find(item => item.answerable) ?? remoteApprovals[0];
+    const asking = pendingAsks.size > 0;
     const nextPrompt = currentAsk ? questionPrompt(currentAsk.id, currentAsk.questions)
       : activeApproval?.replyable ? { kind: "approval" as const, id: activeApproval.id, title: activeApproval.title, allow_always: false }
       : remote?.answerable ? { kind: "approval" as const, id: remote.id, title: remote.title, allow_always: false }
       : null;
-    publish(nextPrompt, currentAsk || activeApproval || remote ? "waiting" : activity);
+    publish(nextPrompt, currentAsk || asking || activeApproval || remote ? "waiting" : activity);
   };
 
   const handleReply = (reply: Reply): boolean => {
@@ -455,11 +460,25 @@ export default function (pi: ExtensionAPI): void {
     currentAsk = undefined;
     activeApproval = undefined;
     remoteApprovals = [];
+    pendingAsks.clear();
     approvalQueue = [];
     handledPromptId = undefined;
     try { unlisten?.(); } catch { /* The previous session's UI is already torn down. */ }
     unlisten = listenForReplies(ctx.ui);
     revision++;
+    publishActivity();
+  });
+  // The built-in ask prompt stays answerable in OMP's terminal: the snapshot
+  // reports waiting without a reply prompt, like an unanswerable approval. The
+  // execution events fire only after preflight, so a blocked call cannot stick.
+  pi.on("tool_execution_start", event => {
+    if (event.toolName !== "ask") return;
+    pendingAsks.add(event.toolCallId);
+    publishActivity();
+  });
+  pi.on("tool_execution_end", event => {
+    if (event.toolName !== "ask") return;
+    if (!pendingAsks.delete(event.toolCallId)) return;
     publishActivity();
   });
   pi.on("tool_approval_requested", event => {
