@@ -471,6 +471,8 @@ export default function (pi: ExtensionAPI): void {
   // The built-in ask prompt stays answerable in OMP's terminal: the snapshot
   // reports waiting without a reply prompt, like an unanswerable approval. The
   // execution events fire only after preflight, so a blocked call cannot stick.
+  // OMP emits start before AskTool waits for an earlier batched tool, so a
+  // batched question can report waiting briefly before its dialog opens.
   pi.on("tool_execution_start", event => {
     if (event.toolName !== "ask") return;
     pendingAsks.add(event.toolCallId);
