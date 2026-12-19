@@ -4,6 +4,19 @@ All notable changes to OMP Integration will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.9.0](https://github.com/agent-of-empires/plugin-omp/compare/v0.8.1...v0.9.0) (2026-12-19)
+
+
+### Features
+
+* **ci:** update OMP compatibility automatically ([#35](https://github.com/agent-of-empires/plugin-omp/issues/35)) ([0fb02f9](https://github.com/agent-of-empires/plugin-omp/commit/0fb02f92338b21a5f3cd6b7c957d1d901dd35fcf))
+
+
+### Bug Fixes
+
+* **omp:** detect the built-in ask prompt waiting state ([#38](https://github.com/agent-of-empires/plugin-omp/issues/38)) ([0450f9c](https://github.com/agent-of-empires/plugin-omp/commit/0450f9cdd010f1d40902c9040f6a5b24ebc11fba))
+* **omp:** keep pane status tied to the root session ([#39](https://github.com/agent-of-empires/plugin-omp/issues/39)) ([f9a8d02](https://github.com/agent-of-empires/plugin-omp/commit/f9a8d02a696bb1b640fd2333d30a274c0547568d))
+
 ## [0.8.1](https://github.com/agent-of-empires/plugin-omp/compare/v0.7.0...v0.8.1) (2026-12-18)
 
 
