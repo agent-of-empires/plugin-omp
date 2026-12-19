@@ -256,6 +256,8 @@ const handlers = new Map();
 const pi = { on(event, handler) { if (typeof handler === "function") handlers.set(event, handler); } };
 ompExtension(pi);
 await handlers.get("session_start")?.({}, {
+  agent: { kind: "main" },
+  isIdle: () => true,
   sessionManager: { getSessionId: () => "provider-session" },
   ui: { onTerminalInput: () => () => {} },
 });

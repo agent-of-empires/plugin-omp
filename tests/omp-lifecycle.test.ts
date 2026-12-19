@@ -7,17 +7,19 @@ import ompExtension, { integrationDirectory } from "../omp-extension/index.ts";
 
 mock.module("@oh-my-pi/pi-coding-agent", () => ({ VERSION: "18.11.3-rc.1" }));
 
-test("native lifecycle events publish running and idle schema-1 snapshots", async () => {
+type Handler = (...args: unknown[]) => unknown;
+
+function installReporter(handlers: Map<string, Handler>): void {
+  const pi = { on: (event: string, handler: Handler) => handlers.set(event, handler) } as unknown as Parameters<typeof ompExtension>[0];
+  ompExtension(pi);
+}
+
+test("a quiet startup reports idle until a turn starts", async () => {
   const previousInstanceId = process.env.AOE_INSTANCE_ID;
   const previousPane = process.env.TMUX_PANE;
   const instanceId = `native-status-${process.pid}-${randomUUID()}`;
   const reportPath = path.join(integrationDirectory(process.getuid(), instanceId), "integration-agent-of-empires.omp.json");
-  const handlers = new Map<string, (...args: unknown[]) => unknown>();
-  const pi = {
-    on(event: string, handler: unknown) {
-      if (typeof handler === "function") handlers.set(event, handler as (...args: unknown[]) => unknown);
-    },
-  } as unknown as Parameters<typeof ompExtension>[0];
+  const handlers = new Map<string, Handler>();
   type StatusReport = {
     schema_version: number;
     instance_id: string;
@@ -42,8 +44,10 @@ test("native lifecycle events publish running and idle schema-1 snapshots", asyn
   try {
     process.env.AOE_INSTANCE_ID = instanceId;
     delete process.env.TMUX_PANE;
-    ompExtension(pi);
+    installReporter(handlers);
     await handlers.get("session_start")?.({}, {
+      agent: { kind: "main" },
+      isIdle: () => true,
       sessionManager: { getSessionId: () => "provider-session" },
       ui: { onTerminalInput: () => () => {} },
     });
@@ -56,21 +60,15 @@ test("native lifecycle events publish running and idle schema-1 snapshots", asyn
       provider_session_id: "provider-session",
       writer_pid: process.pid,
       revision: 0,
-      status: "running",
+      status: "idle",
       reply_keys: ["F12"],
       prompt: null,
     });
-    handlers.get("agent_end")?.({});
-    const idle = await waitForStatus("idle", started.revision);
     handlers.get("agent_start")?.();
-    const resumed = await waitForStatus("running", idle.revision);
+    const running = await waitForStatus("running", started.revision);
     handlers.get("agent_end")?.({});
-    const finished = await waitForStatus("idle", resumed.revision);
-    expect([idle.revision, resumed.revision, finished.revision]).toEqual([
-      started.revision + 1,
-      idle.revision + 1,
-      resumed.revision + 1,
-    ]);
+    const finished = await waitForStatus("idle", running.revision);
+    expect([running.revision, finished.revision]).toEqual([started.revision + 1, running.revision + 1]);
   } finally {
     const shutdown = handlers.get("session_shutdown");
     if (shutdown) await Promise.resolve(shutdown());
@@ -82,7 +80,7 @@ test("native lifecycle events publish running and idle schema-1 snapshots", asyn
   }
 });
 
-test("a mounted integration directory receives the session id sidecar", async () => {
+test("a same-PID subagent cannot overwrite the mounted root report or session id", async () => {
   const previousInstanceId = process.env.AOE_INSTANCE_ID;
   const previousIntegrationDir = process.env.AOE_INTEGRATION_DIR;
   const previousSource = process.env.AOE_SESSION_SOURCE;
@@ -93,35 +91,48 @@ test("a mounted integration directory receives the session id sidecar", async ()
   const dir = path.join(scratch, instanceId);
   const snapshotPath = path.join(dir, "integration-agent-of-empires.omp.json");
   const sessionIdPath = path.join(dir, `session_id.${launchId}`);
-  const handlers = new Map<string, (...args: unknown[]) => unknown>();
-  const pi = {
-    on(event: string, handler: unknown) {
-      if (typeof handler === "function") handlers.set(event, handler as (...args: unknown[]) => unknown);
-    },
-  } as unknown as Parameters<typeof ompExtension>[0];
+  const root = new Map<string, Handler>();
+  const child = new Map<string, Handler>();
+  const ui = { onTerminalInput: () => () => {} };
   try {
     process.env.AOE_INSTANCE_ID = instanceId;
     process.env.AOE_INTEGRATION_DIR = dir;
     process.env.AOE_SESSION_SOURCE = launchId;
     delete process.env.TMUX_PANE;
-    ompExtension(pi);
-    await handlers.get("session_start")?.({}, {
+    installReporter(root);
+    installReporter(child);
+    await root.get("session_start")?.({}, {
+      agent: { kind: "main" },
+      isIdle: () => false,
       sessionManager: { getSessionId: () => "provider-session" },
-      ui: { onTerminalInput: () => () => {} },
+      ui,
     });
-    expect(readFileSync(sessionIdPath, "utf8")).toBe("provider-session");
-    expect(readFileSync(snapshotPath, "utf8")).toContain("provider-session");
-    // A rootful sandbox writes as container root; a non-root host reads 0644 files.
+    const running = readFileSync(snapshotPath, "utf8");
+    expect(JSON.parse(running)).toMatchObject({
+      launch_id: launchId, provider_session_id: "provider-session", writer_pid: process.pid, status: "running",
+    });
+    // The host can read sidecars written by a rootful sandbox.
     expect(statSync(sessionIdPath).mode & 0o777).toBe(0o644);
     expect(statSync(snapshotPath).mode & 0o777).toBe(0o644);
-    // A sandboxed provider's pid is a container pid, so the report must name the
-    // launch it came from or the host ignores it.
-    expect(JSON.parse(readFileSync(snapshotPath, "utf8"))).toMatchObject({ launch_id: launchId });
-    await Promise.resolve(handlers.get("session_shutdown")?.());
-    // The host reads the id after OMP exits, so shutdown leaves it for that flush.
+
+    await child.get("session_start")?.({}, {
+      agent: { kind: "sub", depth: 0 },
+      isIdle: () => true,
+      sessionManager: { getSessionId: () => "child-session" },
+      ui,
+    });
+    child.get("agent_start")?.({});
+    child.get("agent_end")?.({});
+    await child.get("session_shutdown")?.();
+    expect(readFileSync(snapshotPath, "utf8")).toBe(running);
+    expect(readFileSync(sessionIdPath, "utf8")).toBe("provider-session");
+
+    await root.get("session_shutdown")?.();
     expect(readFileSync(sessionIdPath, "utf8")).toBe("provider-session");
     expect(existsSync(snapshotPath)).toBe(false);
   } finally {
+    await child.get("session_shutdown")?.();
+    await root.get("session_shutdown")?.();
     if (previousInstanceId === undefined) delete process.env.AOE_INSTANCE_ID;
     else process.env.AOE_INSTANCE_ID = previousInstanceId;
     if (previousIntegrationDir === undefined) delete process.env.AOE_INTEGRATION_DIR;

@@ -285,8 +285,8 @@ export default function (pi: ExtensionAPI): void {
   let sessionId = "";
   let revision = 0;
   let prompt: Prompt | null = null;
-  let status: Snapshot["status"] = "running";
-  let activity: "running" | "idle" = "running";
+  let activity: "running" | "idle" = "idle";
+  let status: Snapshot["status"] = activity;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let unlisten: (() => void) | undefined;
   let currentAsk: AskState | undefined;
@@ -385,8 +385,12 @@ export default function (pi: ExtensionAPI): void {
   });
 
   pi.on("session_start", async (_event, ctx) => {
+    // Spawned sessions inherit this launch's identity and can share its PID.
+    if (ctx.agent.kind !== "main") return;
     sessionId = ctx.sessionManager.getSessionId();
     if (!sessionId) return;
+    activity = ctx.isIdle() ? "idle" : "running";
+    status = activity;
     try {
       const { VERSION } = await import("@oh-my-pi/pi-coding-agent");
       if (!VERSION) return;
@@ -451,12 +455,13 @@ export default function (pi: ExtensionAPI): void {
     heartbeat = setInterval(() => void writeSnapshot(), HEARTBEAT_MS);
   });
 
-  // /new, resume and forks switch the session without a fresh session_start; approvals in the new
-  // session carry its id, so the cached id (and the published provider_session_id) must follow it.
   pi.on("session_switch", (_event, ctx) => {
+    if (!providerVersion) return;
     const next = ctx.sessionManager.getSessionId();
     if (next === sessionId) return;
     sessionId = next;
+    // A session switch can abandon a run without an agent_end.
+    activity = ctx.isIdle() ? "idle" : "running";
     currentAsk = undefined;
     activeApproval = undefined;
     remoteApprovals = [];
@@ -514,6 +519,7 @@ export default function (pi: ExtensionAPI): void {
   pi.on("agent_start", () => { activity = "running"; publishActivity(); });
   pi.on("agent_end", event => { activity = event.willContinue ? "running" : "idle"; publishActivity(); });
   pi.on("session_shutdown", async () => {
+    if (!providerVersion) return;
     clearInterval(heartbeat);
     unlisten?.();
     await writeQueue;

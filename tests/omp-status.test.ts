@@ -42,6 +42,8 @@ async function withReporter(run: (reporter: {
     const pi = { on: (event: string, handler: (...args: unknown[]) => unknown) => handlers.set(event, handler) } as unknown as Parameters<typeof ompExtension>[0];
     ompExtension(pi);
     await handlers.get("session_start")!({}, {
+      agent: { kind: "main" },
+      isIdle: () => false,
       sessionManager: { getSessionId: () => "status-session" },
       ui,
       ...(broker ? { resolveToolApproval: (id: string, answer: "once" | "deny") => broker.resolve(id, answer) } : {}),
@@ -162,12 +164,12 @@ test("OMP 19 broker denials map to deny and stale revisions are rejected", async
   }, { resolve: (approvalId, answer) => { resolved.push([approvalId, answer]); return true; } });
 });
 
-test("session switches refresh the provider id and accept the new session's approvals", async () => {
+test("switching away from an active session reports the new session's idle state and approvals", async () => {
   await withReporter(async ({ emit, change, ui }) => {
     const switched = await change(() => emit("session_switch",
       { type: "session_switch", reason: "new", previousSessionFile: "/tmp/old-session" },
-      { sessionManager: { getSessionId: () => "status-session-2" }, ui }));
-    expect(switched).toMatchObject({ provider_session_id: "status-session-2", status: "running", prompt: null });
+      { isIdle: () => true, sessionManager: { getSessionId: () => "status-session-2" }, ui }));
+    expect(switched).toMatchObject({ provider_session_id: "status-session-2", status: "idle", prompt: null });
     const waiting = await change(() => emit("tool_approval_requested",
       approvalRequested("appr-new", { sessionId: "status-session-2" })));
     expect(waiting).toMatchObject({ status: "waiting", prompt: { id: "appr-new" } });

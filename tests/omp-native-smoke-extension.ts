@@ -29,7 +29,7 @@ export default function (pi: ExtensionAPI): void {
               report.provider_session_id.length > 0 &&
               report.provider_version === expectedVersion &&
               Bun.semver.satisfies(report.provider_version ?? "", ">=18.10.4 <20.0.0") &&
-              report.writer_pid === process.pid && report.status === "running" &&
+              report.writer_pid === process.pid && report.status === "idle" &&
               JSON.stringify(report.reply_keys) === JSON.stringify(["F12"])) {
             writeFileSync(marker, "integration-snapshot-ok\n", { mode: 0o600 });
             return;
