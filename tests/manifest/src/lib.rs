@@ -289,9 +289,9 @@ mod tests {
         }
     }
 
-    /// Screens from core's omp detector tests, read as core reads them. The first case
-    /// of each group misread on 0.9.0's rules (plugin-omp#40); the rest pin the
-    /// opposite order, so a rule only counts when nothing that outranks it sits below.
+    /// Screens built from core's omp detector tests, each with the status core's
+    /// detector gives it. Groups 1 to 7 are the misreads of plugin-omp#40, each with
+    /// the opposite order beside it.
     #[test]
     fn pane_rules_read_screens_as_core_does() {
         use AgentIntegrationStatus::{Error, Idle, Running, Waiting};
@@ -312,6 +312,11 @@ mod tests {
         let dismissed = " Dismissed when you send your next message.";
         let rule = "─".repeat(24);
         let over = |lines: &str| format!("{lines}\n{composer}");
+        let sym = "◐ Locating audit config files ⟦esc⟧";
+        let failed = "Error: Retry failed after 10 attempts";
+        let ask = "╭─ Ask ────────────────────────────────────────╮\n│ Enter select · n note · ↑/↓ move · Esc       │\n╰──────────────────────────────────────────────╯";
+        let ascii = "+-- Continue? ----------------+\n| > Yes                      |\n|   No                       |\n| up/down navigate  enter select  esc cancel |\n+----------------------------+";
+        let question = "╭─ Question ─────╮\n│ > Proceed     │\n│   Stop        │\n│ Enter submit  Esc cancel │\n╰───────────────╯";
         let cases: Vec<(&str, String, Option<AgentIntegrationStatus>)> = vec![
             // 1. An interrupt row other than `⎋ Working…`, above the turn timer.
             ("interrupt row", "  ⎋ Running tests\n── ⚙ 1 · Test · ⏱ 4s ──\n❯\n⠦ 5s · 🖥 host".into(), Some(Running)),
@@ -356,6 +361,31 @@ mod tests {
             // 7. An old error line after a later turn finished.
             ("old error", over(" Error: Retry failed after 10 attempts: …\n OK\n Done.\n Next\n Final"), None),
             ("recent error", over(" Error: Retry failed after 10 attempts: …\n OK"), Some(Error)),
+            // Two or three markers on one screen: the lowest decides.
+            ("selector, activity, selector", format!("{selector}\n⎋ Running tests\n{selector}"), Some(Waiting)),
+            ("error, selector, activity, selector", format!("{error}\n{selector}\n⎋ Running tests\n{selector}"), Some(Waiting)),
+            ("approval, loader, approval", format!("{approval}\n⠋ Working… ⟦esc⟧\n{approval}"), Some(Waiting)),
+            ("selector then composer", format!("{selector}\n{composer}"), None),
+            ("selector, error, OK, composer", format!("{selector}\n{error}\n OK\n{composer}"), Some(Error)),
+            ("approval, error, OK, composer", format!("{approval}\n{error}\n OK\n{composer}"), Some(Error)),
+            ("failed then symbolic", format!("{failed}\n{sym}"), Some(Running)),
+            ("error then symbolic", format!("{error}\n{sym}"), Some(Running)),
+            ("error then wrapped symbolic", format!("{error}\n◐ Locating audit config files\n ⟦esc⟧"), Some(Running)),
+            ("error, symbolic, composer", format!("{error}\n{sym}\n{composer}"), Some(Running)),
+            ("banner then symbolic", format!("{dismissed}\n{sym}"), Some(Running)),
+            ("error then ascii loader", format!("{error}\n/ Running requested echo probe [esc]"), Some(Running)),
+            ("symbolic then error", format!("{sym}\n{error}"), Some(Error)),
+            ("approval, symbolic, composer", format!("{approval}\n{sym}\n{composer}"), Some(Running)),
+            ("selector then two-row activity", format!("{selector}\n{statusline}"), Some(Running)),
+            ("selector, error, activity", format!("{selector}\n{error}\n{statusline}\n❯\n╰─"), Some(Running)),
+            ("ask above composer", format!("{ask}\n{composer}"), Some(Waiting)),
+            ("ask, loader, composer", format!("{ask}\n⠋ Working… ⟦esc⟧\n{composer}"), Some(Running)),
+            ("ascii then composer", format!("{ascii}\n{composer}"), None),
+            ("ascii, loader, composer", format!("{ascii}\n⠋ Working… ⟦esc⟧\n{composer}"), Some(Running)),
+            ("question then composer", format!("{question}\n{composer}"), None),
+            ("question, loader, composer", format!("{question}\n⠋ Working… ⟦esc⟧\n{composer}"), Some(Running)),
+            ("error then question", format!("{error}\n{question}"), Some(Waiting)),
+            ("selector then retry label", format!("{selector}\nretrying 2/3 now: 429 Too Many Requests"), Some(Running)),
         ];
         // An idle rule and no match both read idle on the host.
         for (name, screen, expected) in cases {
