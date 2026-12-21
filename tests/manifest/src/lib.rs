@@ -142,43 +142,10 @@ mod tests {
         let detection = integration.detection.as_ref().expect("detection");
         assert_eq!(detection.mode, AgentDetectionMode::NativeOrPane);
         let pane = detection.pane.as_deref().expect("pane rules");
-        // Error, then the modal footers, then the activity hints, in that order:
-        // a live prompt is answered before a stale countdown is believed.
-        let statuses: Vec<_> = pane.iter().map(|rule| rule.status).collect();
-        let expected = [
-            AgentIntegrationStatus::Error,
-            AgentIntegrationStatus::Error,
-            AgentIntegrationStatus::Waiting,
-            AgentIntegrationStatus::Waiting,
-            AgentIntegrationStatus::Waiting,
-            AgentIntegrationStatus::Waiting,
-            AgentIntegrationStatus::Waiting,
-            AgentIntegrationStatus::Waiting,
-            AgentIntegrationStatus::Waiting,
-            AgentIntegrationStatus::Running,
-            AgentIntegrationStatus::Running,
-            AgentIntegrationStatus::Running,
-            AgentIntegrationStatus::Running,
-        ];
-        assert_eq!(statuses, expected);
         for (index, rule) in pane.iter().enumerate() {
             assert!(
                 rule.matcher().is_ok(),
                 "pane rule {index} must carry exactly one matcher"
-            );
-        }
-        for marker in [
-            "error: retry budget exhausted",
-            "error: retry failed after",
-            "current prompt to answer",
-            "enter select · n note",
-            "space toggle · enter ",
-            "enter submit · ↑/↓ scroll",
-        ] {
-            assert!(
-                pane.iter()
-                    .any(|rule| rule.contains.as_deref() == Some(marker)),
-                "the manifest must keep the {marker:?} marker"
             );
         }
         assert!(integration.reply_fallback.is_none());
@@ -319,6 +286,84 @@ mod tests {
             ("╭────────────╮\n│ >          │\n╰────────────╯", None),
         ] {
             assert_eq!(declared_status(pane, screen), expected, "{screen:?}");
+        }
+    }
+
+    /// Screens from core's omp detector tests, read as core reads them. The first case
+    /// of each group misread on 0.9.0's rules (plugin-omp#40); the rest pin the
+    /// opposite order, so a rule only counts when nothing that outranks it sits below.
+    #[test]
+    fn pane_rules_read_screens_as_core_does() {
+        use AgentIntegrationStatus::{Error, Idle, Running, Waiting};
+        let manifest: PluginManifest = toml::from_str(include_str!("../../../aoe-plugin.toml"))
+            .expect("plugin manifest must parse");
+        let pane = manifest.agent_integrations[0]
+            .detection
+            .as_ref()
+            .and_then(|detection| detection.pane.as_deref())
+            .expect("pane rules");
+        let composer = "╭── π  > GPT-5.6 Sol ─╮\n╰─                   ─╯";
+        let approval = "╭─ Allow tool: bash ───────────────────────────────────────╮\n│                                                          │\n│ Command: echo approval-probe                             │\n│                                                          │\n│  ❯ Approve                                               │\n│    Deny                                                  │\n│                                                          │\n│ up/down navigate  enter select  esc cancel               │\n│                                                          │\n╰──────────────────────────────────────────────────────────╯";
+        let confirm = "╭─ Confirm operation ─────────────────────────────────────╮\n│                                                         │\n│  ❯ Yes                                                  │\n│    No                                                   │\n│                                                         │\n│ ↑/↓ navigate  ⏎ select  ⎋ cancel                        │\n│                                                         │\n╰─────────────────────────────────────────────────────────╯";
+        let selector = "│ ❯ Approve │\n│ Deny │\n│ up/down navigate  enter select  esc cancel │";
+        let statusline = "⎋ Working…\n⠏ 1s · 🖥 host";
+        let band = "⎋ Working…\n⠸ 1s > model status";
+        let error = "Error: Retry budget exhausted after 10 retries";
+        let dismissed = " Dismissed when you send your next message.";
+        let rule = "─".repeat(24);
+        let over = |lines: &str| format!("{lines}\n{composer}");
+        let cases: Vec<(&str, String, Option<AgentIntegrationStatus>)> = vec![
+            // 1. An interrupt row other than `⎋ Working…`, above the turn timer.
+            ("interrupt row", "  ⎋ Running tests\n── ⚙ 1 · Test · ⏱ 4s ──\n❯\n⠦ 5s · 🖥 host".into(), Some(Running)),
+            ("interrupt row over band", "  ⎋ Working…\n ⠦ 6s > ⬢ Sonnet > 🗺 Plan\n╰─ Ask anything ─╯".into(), Some(Running)),
+            // 2. An answered approval with newer activity, or the composer, below it.
+            ("activity below answered selector", format!("{selector}\n⎋ Running tests\n❯\n───────────────\n ⠏ 28s · 🖥 host"), Some(Running)),
+            ("loader below answered approval", format!("{approval}\n⠋ Working… ⟦esc⟧\n{composer}"), Some(Running)),
+            ("composer below answered selector", format!("{confirm}\n╭── π > GPT-6-Sol ─╮\n╰─ ─╯"), None),
+            ("live selector below interrupt row", format!("⎋ Running tests\n{selector}\n❯\n───────────────\n ⠏ 28s · 🖥 host"), Some(Waiting)),
+            ("live approval below loader", format!("⠸ Working… ⟦esc⟧\n{approval}"), Some(Waiting)),
+            ("live selector above blocked band", format!("{confirm}\n  ⎋ Waiting\n╭── ⠋ 16s > model status ─╮\n╰─"), Some(Waiting)),
+            // 3. A new turn below an old terminal error.
+            ("statusline below error", format!("{error}\n{statusline}\n❯\n╰─"), Some(Running)),
+            ("band below error", format!("{error}\n{band}\n╰─"), Some(Running)),
+            ("loader below error", format!("{error}\n⠹ Reading audit fixtures ⟨esc⟩\n╭── π ─╮\n╰─ ─╯"), Some(Running)),
+            ("error below statusline", format!("{statusline}\n╰─\n{error}"), Some(Error)),
+            ("error below loader", format!("⠹ Reading audit fixtures ⟨esc⟩\n{error}"), Some(Error)),
+            ("live approval below error", format!(" {error}: …\n{approval}"), Some(Waiting)),
+            ("error below approval", format!("{approval}\n{error}"), Some(Error)),
+            // 4. A symbolic loader frame, and one whose hint wraps.
+            ("symbolic loader", over("◐ Locating audit config files ⟦esc⟧"), Some(Running)),
+            ("wrapped symbolic loader", over("◐ Locating audit config files in parent tree\n ⟦esc⟧"), Some(Running)),
+            ("wrapped maintenance", over("⠼ Compacting context...\n (esc to cancel)"), Some(Running)),
+            ("bullet before hint", over("• The interrupt key is [esc]"), None),
+            ("recap before hint", over("※ Working… ⟦esc⟧"), None),
+            ("sentence before wrapped hint", over("✓ Done with step 3.\n See docs: press [esc]"), None),
+            ("blank row before hint", over("→ Some heading\n\n The cancel key is [esc]"), None),
+            ("symbolic prose", over("◐ Working through the explanation"), None),
+            // 5. The provider error banner and omp's retry labels.
+            ("retry label", over("retrying 2/3 in 5.0s: 429 Too Many Requests (rate limited)."), Some(Running)),
+            ("retry label now", over("└─ retrying 2/3 now: 429 Too Many Requests (rate limited)."), Some(Running)),
+            ("countdown below banner", format!("{rule}\n ✖ 429 Too Many Requests.\n{dismissed}\n{rule}\n⠋ Retrying (2/3) in 30s… (esc to cancel)\n{composer}"), Some(Running)),
+            ("banner", format!("{rule}\n ✖ 429 Too Many Requests.\n{dismissed}\n{rule}\n{composer}"), Some(Error)),
+            ("banner below label", over(&format!("retrying 2/3 now: 429…\n ✖ 429 Too Many Requests.\n{dismissed}")), Some(Error)),
+            ("retry prose", over("I keep retrying 2/3 in my tests: still failing"), None),
+            ("old banner", over(&format!("{dismissed}\n l1\n l2\n l3\n l4")), None),
+            // 6. A question dialog's `submit  cancel` footer and an ASCII-border selector.
+            ("question dialog", "╭─ Question ─────╮\n│ > Proceed     │\n│   Stop        │\n│ Enter submit  Esc cancel │\n╰───────────────╯".into(), Some(Waiting)),
+            ("input dialog", "╭────────────────────╮\n│ >                  │\n│ ⏎ submit  ⎋ cancel │\n│                    │\n╰────────────────────╯\nCAVEMAN".into(), Some(Waiting)),
+            ("ascii confirmation", "+-- Continue? ----------------+\n| > Yes                      |\n|   No                       |\n| up/down navigate  enter select  esc cancel |\n+----------------------------+".into(), Some(Waiting)),
+            ("draft with footer words", "╭────────────────────╮\n│ Normal draft       │\n│ Enter submit · Esc cancel │\n╰─ Other draft      ─╯".into(), None),
+            // 7. An old error line after a later turn finished.
+            ("old error", over(" Error: Retry failed after 10 attempts: …\n OK\n Done.\n Next\n Final"), None),
+            ("recent error", over(" Error: Retry failed after 10 attempts: …\n OK"), Some(Error)),
+        ];
+        // An idle rule and no match both read idle on the host.
+        for (name, screen, expected) in cases {
+            assert_eq!(
+                declared_status(pane, &screen).unwrap_or(Idle),
+                expected.unwrap_or(Idle),
+                "{name}:\n{screen}"
+            );
         }
     }
 }
