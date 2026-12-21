@@ -291,7 +291,8 @@ mod tests {
 
     /// Screens built from core's omp detector tests, each with the status core's
     /// detector gives it. Groups 1 to 7 are the misreads of plugin-omp#40, each with
-    /// the opposite order beside it.
+    /// the opposite order beside it. The star, dash, pipe and backslash loaders follow
+    /// the frame class of core's loader rule.
     #[test]
     fn pane_rules_read_screens_as_core_does() {
         use AgentIntegrationStatus::{Error, Idle, Running, Waiting};
@@ -374,6 +375,13 @@ mod tests {
             ("error, symbolic, composer", format!("{error}\n{sym}\n{composer}"), Some(Running)),
             ("banner then symbolic", format!("{dismissed}\n{sym}"), Some(Running)),
             ("error then ascii loader", format!("{error}\n/ Running requested echo probe [esc]"), Some(Running)),
+            ("error then star loader", format!("{failed}\n✦ Locating audit config files ⟦esc⟧"), Some(Running)),
+            ("error then dash loader", format!("{failed}\n- Locating audit config files ⟦esc⟧"), Some(Running)),
+            ("error then pipe loader", format!("{failed}\n| Locating audit config files ⟦esc⟧"), Some(Running)),
+            ("error then backslash loader", format!("{failed}\n\\ Locating audit config files ⟦esc⟧"), Some(Running)),
+            ("star loader then error", format!("✦ Locating audit config files ⟦esc⟧\n{failed}"), Some(Error)),
+            ("loader then narrow ask panel", "⠹ Reading audit fixtures ⟨esc⟩\n│ Enter submit · ↑/↓ scroll · Esc              │\n╰──────────────────────────────────────────────╯".into(), Some(Waiting)),
+            ("star loader then approval", format!("✦ Locating audit config files ⟦esc⟧\n{approval}"), Some(Waiting)),
             ("symbolic then error", format!("{sym}\n{error}"), Some(Error)),
             ("approval, symbolic, composer", format!("{approval}\n{sym}\n{composer}"), Some(Running)),
             ("selector then two-row activity", format!("{selector}\n{statusline}"), Some(Running)),

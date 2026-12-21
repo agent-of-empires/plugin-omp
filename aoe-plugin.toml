@@ -51,13 +51,25 @@ mode = "native_or_pane"
 # marker on screen must win, as in core's omp detector, and a regex has no lookahead.
 # So an error or prompt rule matches down to the last row (`\z`) and accepts only rows
 # whose first characters cannot open a newer marker: no loader glyph, interrupt row,
-# retry label or, for a prompt, composer top. Activity rules come last and only need
-# to sit near the bottom.
+# retry label or, for a prompt, composer top. A loader rule stops at an error or selected
+# row the same way. The other activity rules come last and only need to sit near the
+# bottom.
 
 # An ask footer, unless the composer is back below it.
 [[agent_integrations.detection.pane]]
 status = "waiting"
 regex = '(?im)^.*(?:current prompt to answer|enter select · n note|space toggle · enter|enter submit · ↑/↓ scroll).*(?:\n\s*(?:[^\s⎋⠁-⣿○-◕/+er╭].*|/\S.*|\+\S*|e[^rs\n].*|r(?:[^e\n]|e[^t]).*|⎋ wai.*|[⠁-⣿] \d.*|╭─* [⠁-⣿].*)){0,8}\s*\z'
+
+# A loader: a frame glyph opening a line (braille, ASCII, or symbolic but not one of
+# omp's bullets or borders) with the interrupt hint on it or wrapped onto the next one,
+# and no error or selected row below.
+[[agent_integrations.detection.pane]]
+status = "running"
+regex = '(?im)^\s*(?:[-\\|/]|[^\x00-\x7F\w\s•\x{f111}※❯\x{f054}│┃▏▎][^\w\s]*) .*(?:⟦esc⟧|⟨esc⟩|\[esc]|\(esc to c).*(?:\n\s*(?:[^\s│|ed].*|[│|] *[^\s❯>].*|e[^r].*|d[^i].*)){0,4}\s*\z'
+
+[[agent_integrations.detection.pane]]
+status = "running"
+regex = '(?im)^\s*(?:[-\\|/]|[^\x00-\x7F\w\s•\x{f111}※❯\x{f054}│┃▏▎][^\w\s]*) .*(?:[^.!?:;\s]|\.\.\.) *\n +.*(?:⟦esc⟧|⟨esc⟩|\[esc]|\(esc to c).*(?:\n\s*(?:[^\s│|ed].*|[│|] *[^\s❯>].*|e[^r].*|d[^i].*)){0,3}\s*\z'
 
 # A terminal retry error or the error banner's dismissal line.
 [[agent_integrations.detection.pane]]
@@ -100,16 +112,6 @@ regex = '(?im)retrying\s+\(\d+/\d+\)\s+in\s+\d+\s*s?\s*(?:…|$).*(?:\n.*){0,6}\
 [[agent_integrations.detection.pane]]
 status = "running"
 regex = '(?im)(?:retrying \d+/\d+ (?:in (?:\d+(?:\.\d+)?ms|\d+\.\d+s|\d+m(?:\d+s)?|\d+h(?:\d+m)?|\d+d(?:\d+h)?)|now):|attempt \d+/\d+ ·).*(?:\n.*){0,11}\s*\z'
-
-# A loader: a frame glyph opening a line (braille, ASCII, or symbolic but not one of
-# omp's bullets or borders) with the interrupt hint on it or wrapped onto the next one.
-[[agent_integrations.detection.pane]]
-status = "running"
-regex = '(?m)^[^\S\n]*(?:[-\\|/]|[^\x00-\x7F\w\s•\x{f111}※❯\x{f054}│┃▏▎][^\w\s]*)[^\S\n]+\S.*(?:⟦esc⟧|⟨esc⟩|\[esc\]|\(esc to cancel\)).*(?:\n.*){0,4}\s*\z'
-
-[[agent_integrations.detection.pane]]
-status = "running"
-regex = '(?m)^[^\S\n]*(?:[-\\|/]|[^\x00-\x7F\w\s•\x{f111}※❯\x{f054}│┃▏▎][^\w\s]*)[^\S\n]+\S.*(?:[^.!?:;\s]|\.\.\.)[^\S\n]*\n[^\S\n]+.*(?:⟦esc⟧|⟨esc⟩|\[esc\]|\(esc to cancel\)).*(?:\n.*){0,3}\s*\z'
 
 # An interrupt row above the status line's or band's turn timer.
 [[agent_integrations.detection.pane]]
