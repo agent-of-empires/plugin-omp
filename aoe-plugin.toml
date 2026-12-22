@@ -58,7 +58,17 @@ mode = "native_or_pane"
 # An ask footer, unless the composer is back below it.
 [[agent_integrations.detection.pane]]
 status = "waiting"
-regex = '(?im)^.*(?:current prompt to answer|enter select · n note|space toggle · enter|enter submit · ↑/↓ scroll).*(?:\n\s*(?:[^\s⎋⠁-⣿○-◕/+er╭].*|/\S.*|\+\S*|e[^rs\n].*|r(?:[^e\n]|e[^t]).*|⎋ wai.*|[⠁-⣿] \d.*|╭─* [⠁-⣿].*)){0,8}\s*\z'
+regex = '(?im)^.*(?:current prompt to answer|enter (?:select · n note|submit · ↑/↓ scroll)|space toggle · enter).*(?:\n\s*(?:[^\s⎋⠁-⣿○-◕✖✘+er╭].*|\+\S*|e[^rs].*|r[^e].*|re[^t].*|⎋ wai.*|[⠁-⣿] \d.*|╭─* [⠁-⣿].*)){0,8}\s*\z'
+
+# OMP 19.5 ask forms, live above the composer their footer names. Its words stay fixed
+# while the key glyphs follow the active keymap and symbol preset.
+[[agent_integrations.detection.pane]]
+status = "waiting"
+regex = '(?im)^.*\S (?:submit|choose|next)\b.*·.*\S move\b.*·.*\S next field\b.*·.*\S composer\b.*(?:\n\s*(?:[^\s⎋⠁-⣿○-◕✖✘+erp\\-].*|\+\S*|e[^rs].*|r[^e].*|re[^t].*|⎋ wai.*|[⠁-⣿] \d.*|p[^r].*)){0,8}\s*\z'
+
+[[agent_integrations.detection.pane]]
+status = "waiting"
+regex = '(?im)^.*\S highlight\b.*·.*\S choose\b.*·.*\S close\b.*(?:\n\s*(?:[^\s⎋⠁-⣿○-◕✖✘+erp\\-].*|\+\S*|e[^rs].*|r[^e].*|re[^t].*|⎋ wai.*|[⠁-⣿] \d.*|p[^r].*)){0,8}\s*\z'
 
 # A loader: a frame glyph opening a line (braille, ASCII, or symbolic but not one of
 # omp's bullets or borders) with the interrupt hint on it or wrapped onto the next one,
@@ -79,30 +89,20 @@ regex = '(?im)^.*(?:error: retry (?:budget exhausted|failed after)|dismissed whe
 # An ask panel, which stays live above the composer.
 [[agent_integrations.detection.pane]]
 status = "waiting"
-regex = '(?im)^\s*[╭+][─=-]* *ask\b.*(?:\n\s*[│|].*)+(?:\n\s*(?:[^\s⎋⠁-⣿○-◕/+er].*|/\S.*|\+\S*|e[^rs\n].*|r(?:[^e\n]|e[^t]).*|⎋ wai.*|[⠁-⣿] \d.*)){0,4}\s*\z'
+regex = '(?im)^\s*[╭+][─=-]* *ask\b.*(?:\n\s*[│|].*)+(?:\n\s*(?:[^\s⎋⠁-⣿○-◕✖✘+er].*|\+\S*|e[^rs].*|r[^e].*|re[^t].*|⎋ wai.*|[⠁-⣿] \d.*)){0,4}\s*\z'
 
 # A selector, an ASCII selector, and a question dialog, on the same terms.
 [[agent_integrations.detection.pane]]
 status = "waiting"
-regex = '(?im)^\s*│.*(?:navigate|scroll|select|confirm|open).*(?:\besc\b|⎋|cancel).*│(?:\n\s*(?:[^\s⎋⠁-⣿○-◕/+er╭].*|/\S.*|\+\S*|e[^rs\n].*|r(?:[^e\n]|e[^t]).*|⎋ wai.*|[⠁-⣿] \d.*|╭─* [⠁-⣿].*)){0,8}\s*\z'
+regex = '(?im)^\s*│.*(?:navigate|scroll|select|confirm|open).*(?:\besc\b|⎋|cancel).*│(?:\n\s*(?:[^\s⎋⠁-⣿○-◕✖✘+er╭].*|\+\S*|e[^rs].*|r[^e].*|re[^t].*|⎋ wai.*|[⠁-⣿] \d.*|╭─* [⠁-⣿].*)){0,8}\s*\z'
 
 [[agent_integrations.detection.pane]]
 status = "waiting"
-regex = '(?im)^\s*\| *[❯>] .*(?:\n.*){0,8}\n\s*\|.*(?:navigate|select).*(?:\besc\b|cancel).*\|(?:\n\s*(?:[^\s⎋⠁-⣿○-◕/+er╭].*|/\S.*|\+\S*|e[^rs\n].*|r(?:[^e\n]|e[^t]).*|⎋ wai.*|[⠁-⣿] \d.*|╭─* [⠁-⣿].*)){0,8}\s*\z'
+regex = '(?im)^\s*\| *[❯>] .*(?:\n.*){0,8}\n\s*\|.*(?:navigate|select).*(?:\besc\b|cancel).*\|(?:\n\s*(?:[^\s⎋⠁-⣿○-◕✖✘+er╭].*|\+\S*|e[^rs].*|r[^e].*|re[^t].*|⎋ wai.*|[⠁-⣿] \d.*|╭─* [⠁-⣿].*)){0,8}\s*\z'
 
 [[agent_integrations.detection.pane]]
 status = "waiting"
-regex = '(?im)^\s*[│|] *\S+ submit {2,}\S+ cancel\b.*(?:\n\s*(?:[^\s⎋⠁-⣿○-◕/+er╭].*|/\S.*|\+\S*|e[^rs\n].*|r(?:[^e\n]|e[^t]).*|⎋ wai.*|[⠁-⣿] \d.*|╭─* [⠁-⣿].*)){0,8}\s*\z'
-
-# OMP 19.5 ask forms end in a key-hinted footer. The words stay fixed while the
-# key glyphs follow the active keymap and symbol preset.
-[[agent_integrations.detection.pane]]
-status = "waiting"
-regex = '(?m)[^\s·]+[ \t]+(?:submit|choose|next)\b(?:[^\n·]*·[^\n·]*[^\s·]+[ \t]+note\b)?[^\n·]*·[^\n·]*[^\s·]+[ \t]+move\b[^\n·]*·[^\n·]*[^\s·]+[ \t]+next field\b[^\n·]*·[^\n·]*[^\s·]+[ \t]+composer\b'
-
-[[agent_integrations.detection.pane]]
-status = "waiting"
-regex = '(?m)[^\s·]+[ \t]+highlight\b[^\n·]*·[^\n·]*[^\s·]+[ \t]+choose\b(?:[^\n·]*·[^\n·]*[^\s·]+[ \t]+note\b)?[^\n·]*·[^\n·]*[^\s·]+[ \t]+close\b'
+regex = '(?im)^\s*[│|] *\S+ submit {2,}\S+ cancel\b.*(?:\n\s*(?:[^\s⎋⠁-⣿○-◕✖✘+er╭].*|\+\S*|e[^rs].*|r[^e].*|re[^t].*|⎋ wai.*|[⠁-⣿] \d.*|╭─* [⠁-⣿].*)){0,8}\s*\z'
 
 # The retry countdown, which a narrow pane wraps, and omp's retry labels.
 [[agent_integrations.detection.pane]]

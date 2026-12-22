@@ -318,6 +318,9 @@ mod tests {
         let ask = "╭─ Ask ────────────────────────────────────────╮\n│ Enter select · n note · ↑/↓ move · Esc       │\n╰──────────────────────────────────────────────╯";
         let ascii = "+-- Continue? ----------------+\n| > Yes                      |\n|   No                       |\n| up/down navigate  enter select  esc cancel |\n+----------------------------+";
         let question = "╭─ Question ─────╮\n│ > Proceed     │\n│   Stop        │\n│ Enter submit  Esc cancel │\n╰───────────────╯";
+        let form = "⏎ submit · n note · ↑/↓ move · ⇥ next field · ⎋ composer";
+        let choice = "↑/↓ highlight · ⏎ choose · n note · ⎋ close";
+        let footer = "│ Enter submit · ↑/↓ scroll │\n╰──────────────╯";
         let cases: Vec<(&str, String, Option<AgentIntegrationStatus>)> = vec![
             // 1. An interrupt row other than `⎋ Working…`, above the turn timer.
             ("interrupt row", "  ⎋ Running tests\n── ⚙ 1 · Test · ⏱ 4s ──\n❯\n⠦ 5s · 🖥 host".into(), Some(Running)),
@@ -394,6 +397,20 @@ mod tests {
             ("question, loader, composer", format!("{question}\n⠋ Working… ⟦esc⟧\n{composer}"), Some(Running)),
             ("error then question", format!("{error}\n{question}"), Some(Waiting)),
             ("selector then retry label", format!("{selector}\nretrying 2/3 now: 429 Too Many Requests"), Some(Running)),
+            // OMP 19.5 ask forms, which core's detector does not name: live above the
+            // composer, answered once a newer marker is below.
+            ("form above composer", format!("{form}\n{composer}"), Some(Waiting)),
+            ("choice above composer", format!("{choice}\n{composer}"), Some(Waiting)),
+            ("loader above form", format!("⠋ Working… ⟦esc⟧\n{form}"), Some(Waiting)),
+            ("form then statusline", format!("{form}\n{statusline}"), Some(Running)),
+            ("form then interrupt row", format!("{form}\n  ⎋ Running tests\n── ⚙ 1 · Test · ⏱ 4s ──\n⠦ 5s · 🖥 host"), Some(Running)),
+            ("form then retry label", format!("{form}\nretrying 2/3 now: 429 Too Many Requests"), Some(Running)),
+            ("form then processing", format!("{form}\nProcessing… ⟦esc⟧"), Some(Running)),
+            ("form then loader", format!("{form}\n⠋ Working… ⟦esc⟧\n{composer}"), Some(Running)),
+            ("form then ascii loader", format!("{form}\n- Running requested echo probe [esc]"), Some(Running)),
+            ("form then error", format!("{form}\n{error}"), Some(Error)),
+            ("choice then statusline", format!("{choice}\n{statusline}"), Some(Running)),
+            ("ask footer then banner", format!("{footer}\n ✖ 429 Too Many Requests.\n{dismissed}"), Some(Error)),
         ];
         // An idle rule and no match both read idle on the host.
         for (name, screen, expected) in cases {
