@@ -410,6 +410,15 @@ mod tests {
             ("form then ascii loader", format!("{form}\n- Running requested echo probe [esc]"), Some(Running)),
             ("form then error", format!("{form}\n{error}"), Some(Error)),
             ("choice then statusline", format!("{choice}\n{statusline}"), Some(Running)),
+            // Any loader below any prompt footer is a new turn; a prompt below it is live.
+            ("ask footer then star loader", format!("{footer}\n✦ Locating files ⟦esc⟧"), Some(Running)),
+            ("form then star loader", format!("{form}\n✦ Locating files ⟦esc⟧\n{composer}"), Some(Running)),
+            ("form then slash loader", format!("{form}\n/ Locating files [esc]\n{composer}"), Some(Running)),
+            ("form then pipe loader", format!("{form}\n| Locating files [esc]\n{composer}"), Some(Running)),
+            ("selector then processing", format!("{selector}\nProcessing… ⟦esc⟧"), Some(Running)),
+            ("selector then nerd font interrupt row", format!("{selector}\n\u{f12b7} Running tests\n⠏ 1s · 🖥 host"), Some(Running)),
+            ("processing then selector", format!("Processing… ⟦esc⟧\n{selector}"), Some(Waiting)),
+            ("selector above nerd font blocked band", format!("{selector}\n  \u{f12b7} Waiting\n╭── ⠋ 16s > model status ─╮\n╰─"), Some(Waiting)),
             ("ask footer then banner", format!("{footer}\n ✖ 429 Too Many Requests.\n{dismissed}"), Some(Error)),
         ];
         // An idle rule and no match both read idle on the host.
