@@ -4,6 +4,13 @@ All notable changes to OMP Integration will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.9.1](https://github.com/agent-of-empires/plugin-omp/compare/v0.9.0...v0.9.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* let the lowest marker on screen decide the pane-rule status ([#41](https://github.com/agent-of-empires/plugin-omp/issues/41)) ([74d81be](https://github.com/agent-of-empires/plugin-omp/commit/74d81bea2a017ad280c864fb313d980fe0cc5ee8))
+
 ## [0.9.0](https://github.com/agent-of-empires/plugin-omp/compare/v0.8.1...v0.9.0) (2026-12-19)
 
 
