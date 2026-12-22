@@ -289,10 +289,9 @@ mod tests {
         }
     }
 
-    /// Screens built from core's omp detector tests, each with the status core's
-    /// detector gives it. Groups 1 to 7 are the misreads of plugin-omp#40, each with
-    /// the opposite order beside it. The star, dash, pipe and backslash loaders follow
-    /// the frame class of core's loader rule.
+    /// Screens built from core's omp detector tests, read as core reads them without a
+    /// pane title. Groups 1 to 7 are the misreads of plugin-omp#40, each with the
+    /// opposite order beside it; the later groups say where core has no answer.
     #[test]
     fn pane_rules_read_screens_as_core_does() {
         use AgentIntegrationStatus::{Error, Idle, Running, Waiting};
@@ -320,6 +319,7 @@ mod tests {
         let question = "╭─ Question ─────╮\n│ > Proceed     │\n│   Stop        │\n│ Enter submit  Esc cancel │\n╰───────────────╯";
         let form = "⏎ submit · n note · ↑/↓ move · ⇥ next field · ⎋ composer";
         let choice = "↑/↓ highlight · ⏎ choose · n note · ⎋ close";
+        let plugin = "PLUGIN\n".repeat(12);
         let footer = "│ Enter submit · ↑/↓ scroll │\n╰──────────────╯";
         let cases: Vec<(&str, String, Option<AgentIntegrationStatus>)> = vec![
             // 1. An interrupt row other than `⎋ Working…`, above the turn timer.
@@ -410,6 +410,12 @@ mod tests {
             ("form then ascii loader", format!("{form}\n- Running requested echo probe [esc]"), Some(Running)),
             ("form then error", format!("{form}\n{error}"), Some(Error)),
             ("choice then statusline", format!("{choice}\n{statusline}"), Some(Running)),
+            // A question the user hid stays pending until a new turn runs.
+            ("hidden ask", format!("  Esc Busy\nAsk hidden: Continue? · Finish or clear the current prompt to answer · Alt+J show · Esc cancel\n{composer}"), Some(Waiting)),
+            ("hidden ask, short", format!("  Esc Busy\nAsk hidden: Continue? · Alt+H/Enter show · Esc cancel\n{composer}"), Some(Waiting)),
+            ("hidden timed ask", format!("  Esc Busy\nAsk (60s) hidden: ……\n{composer}"), Some(Waiting)),
+            ("activity below hidden ask", "Ask hidden: Continue? · Alt+H/Enter show · Esc cancel\n\n  Esc New work\n ⠋ 2s > model\n╰─".into(), Some(Running)),
+            ("hidden ask above blocked band", "  Esc Busy\nAsk hidden: Continue? · Alt+H/Enter show · Esc cancel\n ⠋ 1s > model\n╰─ Draft".into(), Some(Waiting)),
             // Any loader below any prompt footer is a new turn; a prompt below it is live.
             ("ask footer then star loader", format!("{footer}\n✦ Locating files ⟦esc⟧"), Some(Running)),
             ("form then star loader", format!("{form}\n✦ Locating files ⟦esc⟧\n{composer}"), Some(Running)),
@@ -420,6 +426,19 @@ mod tests {
             ("processing then selector", format!("Processing… ⟦esc⟧\n{selector}"), Some(Waiting)),
             ("selector above nerd font blocked band", format!("{selector}\n  \u{f12b7} Waiting\n╭── ⠋ 16s > model status ─╮\n╰─"), Some(Waiting)),
             ("ask footer then banner", format!("{footer}\n ✖ 429 Too Many Requests.\n{dismissed}"), Some(Error)),
+            // Extension footer rows below the composer push every marker up.
+            ("ascii ask above footer rows", format!("+- Ask --------+\n| preview line |\n+--------------+\n| Space toggle · Enter next · Tab/Left/Right question · Esc cancel |\n+--------------+\n{plugin}"), Some(Waiting)),
+            ("nerd font ask above footer rows", format!("╭─ Ask (9s) ───╮\n│ preview line │\n├──────────────┤\n│ \u{f1050} toggle · \u{f0311} next · \u{f12b7} cancel │\n╰──────────────╯\n{plugin}"), Some(Waiting)),
+            ("resume picker above footer rows", format!("╭─ Resume Session ───╮\n│ > Saved task │\n│ [⏎ select · ⇥ current folder · ⎋ cancel] │\n╰────────────────────╯\n{plugin}"), Some(Waiting)),
+            ("paste question above footer rows", format!("  Esc Busy\n╭─ Question ─────╮\n│ > Proceed     │\n│ Esc to paste inline │\n╰───────────────╯\n{plugin}"), Some(Waiting)),
+            ("wrapped dismissal above footer rows", format!("--------------------\n ✘ Provider denied request\n Dismissed when you\n send your next\n message.\n--------------------\n pi > model\n╰─\n{plugin}"), Some(Error)),
+            ("long countdown below banner", format!("--------------------\n AOE failure\n{dismissed}\n--------------------\n\n ⠋ Retrying (1/2) in 2h30m…\n\n╰─\n{plugin}"), Some(Running)),
+            ("compaction below banner", format!("--------------------\n AOE failure\n{dismissed}\n--------------------\n\n ⠋ Auto server compaction…\n\n╰─\n{plugin}"), Some(Running)),
+            ("remapped cancel hint below banner", format!("--------------------\n AOE failure\n{dismissed}\n--------------------\n\n ⠋ Compacting context... (q to cancel)\n π > model\n╰─\n{plugin}"), Some(Running)),
+            ("interrupt row without timer", format!("Output\n\n  ⎋ Any activity label\n\n╰─\n{plugin}"), Some(Running)),
+            ("timer above footer rows", format!("Output\n\n  Esc Busy\n ⠋ 1s > model\n╰─\n{plugin}"), Some(Running)),
+            ("retry key hint", format!("Output\n\n  Ctrl+R to retry\n\n╰─\n{plugin}"), None),
+            ("error quoted in a draft", format!("╭── pi > model ──╮\n│ Error: Retry budget exhausted after 10 retries │\n╰─ F5 to retry ─╯\n{plugin}"), None),
         ];
         // An idle rule and no match both read idle on the host.
         for (name, screen, expected) in cases {
