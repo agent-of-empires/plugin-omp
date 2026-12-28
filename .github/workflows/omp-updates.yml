@@ -8,8 +8,10 @@ name: Check OMP releases
 # credentials without running the downloaded binary. A failed verification
 # opens or updates an issue for manual compatibility review instead.
 #
-# Like the release-please PR, a PR opened with GITHUB_TOKEN does not start
-# `pull_request` workflows: close and reopen it so `checks.yml` reports on it.
+# Like the release-please PR, a PR opened with GITHUB_TOKEN gets its
+# `pull_request` workflow runs in an approval-required state: a maintainer with
+# write access selects "Approve workflows to run" in the merge box so
+# `checks.yml` reports on it.
 
 on:
   schedule:
@@ -124,7 +126,7 @@ jobs:
             "" \
             "This widens the supported OMP range in \`aoe-plugin.toml\`, \`omp-extension/package.json\`, the manifest compatibility test, the native smoke, and the README." \
             "" \
-            "GitHub does not start \`pull_request\` workflows for a PR opened with \`GITHUB_TOKEN\`: close and reopen the PR so \`checks.yml\` reports on it.")"
+            "GitHub creates \`pull_request\` workflow runs for a PR opened with \`GITHUB_TOKEN\` in an approval-required state: a maintainer with write access must select \"Approve workflows to run\" in the merge box so \`checks.yml\` reports on it.")"
           existing="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
           if [ -n "$existing" ]; then
             gh pr edit "$existing" --title "$title" --body "$body"
