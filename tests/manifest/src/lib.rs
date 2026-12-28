@@ -20,18 +20,18 @@ mod tests {
             .to_owned()
     }
 
-    /// The pinned host accepts API 46, so the shipped manifest must validate cleanly there.
+    /// The pinned host accepts API 47, so the shipped manifest must validate cleanly there.
     #[test]
     fn manifest_matches_omp_agent_contract() {
         let manifest: PluginManifest = toml::from_str(include_str!("../../../aoe-plugin.toml"))
             .expect("plugin manifest must parse against the pinned AoE schema");
         if let Err(error) = manifest.validate() {
-            panic!("the manifest must validate against the pinned API 46 host: {error:?}");
+            panic!("the manifest must validate against the pinned API 47 host: {error:?}");
         }
-        assert_eq!(manifest.api_version, 46);
-        assert_eq!(manifest.aoe_version.as_deref(), Some(">=1.29.0"));
-        assert!(manifest.host_compat("1.29.0").is_ok());
-        assert!(manifest.host_compat("1.28.0").is_err());
+        assert_eq!(manifest.api_version, 47);
+        assert_eq!(manifest.aoe_version.as_deref(), Some(">=1.30.0"));
+        assert!(manifest.host_compat("1.30.0").is_ok());
+        assert!(manifest.host_compat("1.29.0").is_err());
         // Both files are bumped together by release-please, so compare them instead of
         // pinning a literal that goes stale on every release.
         assert_eq!(
@@ -66,10 +66,34 @@ mod tests {
             ),
             result => panic!("expected API 45 to reject the extension declaration: {result:?}"),
         }
-        assert!(manifest
-            .capabilities
-            .iter()
-            .any(|cap| cap.as_str() == "session.integration"));
+        let mut api46 = manifest.clone();
+        api46.api_version = 46;
+        match api46.validate() {
+            Err(ManifestError::Invalid(errors)) => assert!(
+                errors.iter().any(|error| error.contains(
+                    "session.transcript.provide capability requires api_version >= 47"
+                )),
+                "{errors:?}"
+            ),
+            result => panic!("expected API 46 to reject the transcript grant: {result:?}"),
+        }
+        for capability in ["runtime.worker", "session.integration", "session.transcript.provide"] {
+            assert!(
+                manifest.capabilities.iter().any(|cap| cap.as_str() == capability),
+                "missing capability {capability}"
+            );
+        }
+        match manifest.runtime.as_ref().expect("worker runtime") {
+            aoe_plugin_api::RuntimeSpec::Command { command, build, .. } => {
+                assert_eq!(command, &[".aoe-build/omp-worker".to_string()]);
+                assert_eq!(build.len(), 1);
+                assert_eq!(
+                    build[0].command,
+                    &["node".to_string(), "scripts/write-worker-launcher.mjs".to_string()]
+                );
+            }
+            other => panic!("expected a command runtime, got {other:?}"),
+        }
         let [integration] = manifest.agent_integrations.as_slice() else {
             panic!("expected one integration")
         };

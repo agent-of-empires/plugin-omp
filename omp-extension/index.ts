@@ -43,6 +43,124 @@ const MAX_REPLY_BYTES = 1_048_576;
 const REPLY_KEY = "F12";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+export type TranscriptEntry =
+  | { kind: "user"; text: string }
+  | { kind: "agent"; text: string }
+  | { kind: "tool"; id: string; name: string; args_preview?: string; content?: string; failed?: boolean };
+export type TranscriptTurn = { turn_id: string; entries: TranscriptEntry[] };
+export const TRANSCRIPT_TURN_PREFIX = "transcript-turn.";
+const TRANSCRIPT_TEXT_LIMIT = 65_536;
+const TRANSCRIPT_ARGS_LIMIT = 16_384;
+const TRANSCRIPT_CONTENT_LIMIT = 65_536;
+const TRANSCRIPT_ENTRY_LIMIT = 127;
+const TRANSCRIPT_TOTAL_LIMIT = 1_048_576;
+
+/** Cut text to a UTF-8 byte limit without splitting a code point. */
+export function truncateUtf8(text: string, maxBytes: number): string {
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes <= maxBytes) return text;
+  let cut = Buffer.from(text, "utf8").subarray(0, maxBytes).toString("utf8");
+  while (cut.endsWith("\uFFFD")) cut = cut.slice(0, -1);
+  return cut;
+}
+
+/** Plain text of an OMP message: a string or its text content blocks. */
+export function messageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((block): block is { type: "text"; text: string } =>
+      isRecord(block) && block.type === "text" && typeof block.text === "string")
+    .map(block => block.text)
+    .join("\n");
+}
+
+/** Plain text of a tool result, which may be a message or any value. */
+export function toolResultText(result: unknown): string {
+  if (typeof result === "string") return result;
+  if (isRecord(result)) {
+    const text = messageText(result.content);
+    if (text) return text;
+    if (typeof result.text === "string") return result.text;
+  }
+  if (result === undefined) return "";
+  try { return JSON.stringify(result) ?? ""; } catch { return ""; }
+}
+
+/** Collects the entries of one finished OMP turn for `sessions.transcript.append`. */
+export class TranscriptCollector {
+  private entries: TranscriptEntry[] = [];
+  private toolArgs = new Map<string, unknown>();
+
+  reset(): void {
+    this.entries = [];
+    this.toolArgs.clear();
+  }
+
+  private totalBytes(): number {
+    return this.entries.reduce((sum, entry) => sum +
+      (entry.kind === "tool"
+        ? Buffer.byteLength(entry.args_preview ?? "", "utf8") + Buffer.byteLength(entry.content ?? "", "utf8")
+        : Buffer.byteLength(entry.text, "utf8")), 0);
+  }
+
+  private add(entry: TranscriptEntry): void {
+    if (this.entries.length >= TRANSCRIPT_ENTRY_LIMIT) return;
+    const remaining = TRANSCRIPT_TOTAL_LIMIT - this.totalBytes();
+    if (remaining <= 0) return;
+    if (entry.kind === "tool") {
+      const args = truncateUtf8(entry.args_preview ?? "", Math.min(TRANSCRIPT_ARGS_LIMIT, remaining));
+      const content = truncateUtf8(entry.content ?? "", Math.min(TRANSCRIPT_CONTENT_LIMIT, Math.max(0, remaining - Buffer.byteLength(args, "utf8"))));
+      this.entries.push({ kind: "tool", id: entry.id, name: entry.name, ...(args ? { args_preview: args } : {}), ...(content ? { content } : {}), ...(entry.failed ? { failed: true } : {}) });
+      return;
+    }
+    const text = truncateUtf8(entry.text, Math.min(TRANSCRIPT_TEXT_LIMIT, remaining));
+    if (!text.trim()) return;
+    this.entries.push({ kind: entry.kind, text });
+  }
+
+  onMessageEnd(message: unknown): void {
+    if (!isRecord(message)) return;
+    if (message.role === "user") {
+      // A user entry must open the turn; only the prompt that started it counts.
+      if (this.entries.length > 0) return;
+      const text = messageText(message.content);
+      if (text.trim()) this.add({ kind: "user", text });
+      return;
+    }
+    if (message.role !== "assistant") return;
+    const text = messageText(message.content);
+    if (text.trim()) this.add({ kind: "agent", text });
+  }
+
+  onToolStart(event: unknown): void {
+    if (!isRecord(event) || typeof event.toolCallId !== "string") return;
+    this.toolArgs.set(event.toolCallId, event.args);
+  }
+
+  onToolEnd(event: unknown): void {
+    if (!isRecord(event) || typeof event.toolCallId !== "string" || typeof event.toolName !== "string") return;
+    const id = truncateUtf8(event.toolCallId, 256);
+    const name = truncateUtf8(event.toolName, 256);
+    const args = this.toolArgs.get(event.toolCallId);
+    this.toolArgs.delete(event.toolCallId);
+    if (!id || !name) return;
+    let argsPreview = "";
+    if (args !== undefined) {
+      try { argsPreview = JSON.stringify(args) ?? ""; } catch { argsPreview = ""; }
+    }
+    const entry: TranscriptEntry = { kind: "tool", id, name, args_preview: argsPreview, content: toolResultText(event.result), failed: event.isError === true };
+    this.add(entry);
+  }
+
+  finishTurn(): TranscriptTurn | null {
+    if (this.entries.length === 0) { this.reset(); return null; }
+    const turn = { turn_id: randomUUID(), entries: this.entries };
+    this.reset();
+    return turn;
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -301,6 +419,8 @@ export default function (pi: ExtensionAPI): void {
   let approvalBindings: string[] = [];
   let cancelBindings: string[] = [];
   let handledPromptId: string | undefined;
+  let transcript: TranscriptCollector | undefined;
+  let collecting = false;
 
   let providerVersion = "";
   const currentSnapshot = (): Snapshot => ({ schema_version: 1, instance_id: instanceId, provider_version: providerVersion, provider_session_id: sessionId,
@@ -319,6 +439,17 @@ export default function (pi: ExtensionAPI): void {
     if (!providerVersion) return writeQueue;
     writeQueue = writeQueue.then(writeFiles).catch(() => undefined);
     return writeQueue;
+  };
+  // One file per finished turn, beside the status report. The plugin worker reads
+  // it in the host's copy of this directory and calls `sessions.transcript.append`.
+  const flushTranscript = (): void => {
+    if (!collecting || !transcript || !providerVersion) return;
+    const turn = transcript.finishTurn();
+    if (!turn) return;
+    writeQueue = writeQueue.then(async () => {
+      if (!(await ensurePrivateDirectories(root, dir, uid, sandboxed))) return;
+      await writePrivateFile(dir, `${TRANSCRIPT_TURN_PREFIX}${Date.now().toString().padStart(13, "0")}-${turn.turn_id}.json`, JSON.stringify(turn), fileMode);
+    }).catch(() => undefined);
   };
   const publish = (nextPrompt: Prompt | null, nextStatus: Snapshot["status"]): void => {
     if (prompt?.id !== nextPrompt?.id) handledPromptId = undefined;
@@ -396,6 +527,8 @@ export default function (pi: ExtensionAPI): void {
       if (!VERSION) return;
       providerVersion = VERSION;
     } catch { return; }
+    transcript = new TranscriptCollector();
+    collecting = true;
     try {
       // omp injects its SDK through pi, and that keymap is what the native
       // approval prompt renders, so the reply uses omp's own keys. OMP 19.2
@@ -468,6 +601,7 @@ export default function (pi: ExtensionAPI): void {
     pendingAsks.clear();
     approvalQueue = [];
     handledPromptId = undefined;
+    transcript?.reset();
     try { unlisten?.(); } catch { /* The previous session's UI is already torn down. */ }
     unlisten = listenForReplies(ctx.ui);
     revision++;
@@ -479,11 +613,13 @@ export default function (pi: ExtensionAPI): void {
   // OMP emits start before AskTool waits for an earlier batched tool, so a
   // batched question can report waiting briefly before its dialog opens.
   pi.on("tool_execution_start", event => {
+    if (collecting) transcript?.onToolStart(event);
     if (event.toolName !== "ask") return;
     pendingAsks.add(event.toolCallId);
     publishActivity();
   });
   pi.on("tool_execution_end", event => {
+    if (collecting) transcript?.onToolEnd(event);
     if (event.toolName !== "ask") return;
     if (!pendingAsks.delete(event.toolCallId)) return;
     publishActivity();
@@ -516,10 +652,19 @@ export default function (pi: ExtensionAPI): void {
     remoteApprovals = remoteApprovals.filter(item => item.id !== brokerEvent.approvalId);
     if (remoteApprovals.length !== before) publishActivity();
   });
+  pi.on("message_end", event => {
+    if (collecting) transcript?.onMessageEnd(event.message);
+  });
   pi.on("agent_start", () => { activity = "running"; publishActivity(); });
-  pi.on("agent_end", event => { activity = event.willContinue ? "running" : "idle"; publishActivity(); });
+  pi.on("agent_end", event => {
+    activity = event.willContinue ? "running" : "idle";
+    publishActivity();
+    if (!event.willContinue) flushTranscript();
+  });
   pi.on("session_shutdown", async () => {
     if (!providerVersion) return;
+    collecting = false;
+    transcript?.reset();
     clearInterval(heartbeat);
     unlisten?.();
     await writeQueue;
