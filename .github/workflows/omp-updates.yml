@@ -11,7 +11,8 @@ name: Check OMP releases
 # Like the release-please PR, a PR opened with GITHUB_TOKEN gets its
 # `pull_request` workflow runs in an approval-required state: a maintainer with
 # write access selects "Approve workflows to run" in the merge box so
-# `checks.yml` reports on it.
+# `checks.yml` reports on it. Each push (this workflow force-pushes the update
+# PR) creates a new run that needs the same approval: approve the latest commit.
 
 on:
   schedule:
