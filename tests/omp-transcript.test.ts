@@ -49,10 +49,41 @@ test("entries respect the host's size, entry and total limits", () => {
   expect(collector.finishTurn()).toBeNull();
 });
 
+test("the final assistant answer survives the entry limit", () => {
+  const collector = new TranscriptCollector();
+  collector.onMessageEnd({ role: "user", content: "start" });
+  for (let index = 0; index < 200; index++) {
+    collector.onToolStart({ toolCallId: `call-${index}`, toolName: "read", args: { index } });
+    collector.onToolEnd({ toolCallId: `call-${index}`, toolName: "read", result: "ok", isError: false });
+  }
+  collector.onMessageEnd({ role: "assistant", content: [{ type: "text", text: "final answer" }] });
+  const entries = collector.finishTurn()!.entries;
+  expect(entries.length).toBeLessThanOrEqual(127);
+  expect(entries[0]).toEqual({ kind: "user", text: "start" });
+  expect(entries.at(-1)).toEqual({ kind: "agent", text: "final answer" });
+});
+
+test("the final assistant answer survives the 1 MiB total limit", () => {
+  const collector = new TranscriptCollector();
+  collector.onMessageEnd({ role: "user", content: "start" });
+  for (let index = 0; index < 20; index++) {
+    collector.onToolStart({ toolCallId: `call-${index}`, toolName: "read", args: {} });
+    collector.onToolEnd({ toolCallId: `call-${index}`, toolName: "read", result: "y".repeat(64_000), isError: false });
+  }
+  collector.onMessageEnd({ role: "assistant", content: [{ type: "text", text: "final answer" }] });
+  const entries = collector.finishTurn()!.entries;
+  const total = entries.reduce((sum, entry) => sum + Buffer.byteLength((entry as { text?: string }).text ?? (entry as { content?: string }).content ?? "", "utf8"), 0);
+  expect(total).toBeLessThanOrEqual(1_048_576);
+  expect(entries[0]).toEqual({ kind: "user", text: "start" });
+  expect(entries.at(-1)).toEqual({ kind: "agent", text: "final answer" });
+});
+
 test("truncateUtf8 keeps a valid string within the byte budget", () => {
   const cut = truncateUtf8("aé😀b", 5);
   expect(Buffer.byteLength(cut)).toBeLessThanOrEqual(5);
   expect(cut.startsWith("aé")).toBe(true);
+  expect(truncateUtf8("A\uFFFDx", 4)).toBe("A\uFFFD");
+  expect(truncateUtf8("\uFFFD\uFFFD", 3)).toBe("\uFFFD");
   expect(messageText([{ type: "text", text: "one" }, { type: "image", data: "x" }, { type: "text", text: "two" }])).toBe("one\ntwo");
 });
 

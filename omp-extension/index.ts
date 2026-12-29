@@ -59,9 +59,14 @@ const TRANSCRIPT_TOTAL_LIMIT = 1_048_576;
 export function truncateUtf8(text: string, maxBytes: number): string {
   const bytes = Buffer.byteLength(text, "utf8");
   if (bytes <= maxBytes) return text;
-  let cut = Buffer.from(text, "utf8").subarray(0, maxBytes).toString("utf8");
-  while (cut.endsWith("\uFFFD")) cut = cut.slice(0, -1);
-  return cut;
+  if (maxBytes <= 0) return "";
+  const buffer = Buffer.from(text, "utf8");
+  let end = maxBytes;
+  // A continuation byte at the cut means the code point that owns it does not fit.
+  if ((buffer[end]! & 0xc0) === 0x80) {
+    while (end > 0 && (buffer[end]! & 0xc0) === 0x80) end--;
+  }
+  return buffer.subarray(0, end).toString("utf8");
 }
 
 /** Plain text of an OMP message: a string or its text content blocks. */
@@ -97,26 +102,56 @@ export class TranscriptCollector {
     this.toolArgs.clear();
   }
 
+  private entryBytes(entry: TranscriptEntry): number {
+    return entry.kind === "tool"
+      ? Buffer.byteLength(entry.args_preview ?? "", "utf8") + Buffer.byteLength(entry.content ?? "", "utf8")
+      : Buffer.byteLength(entry.text, "utf8");
+  }
+
   private totalBytes(): number {
-    return this.entries.reduce((sum, entry) => sum +
-      (entry.kind === "tool"
-        ? Buffer.byteLength(entry.args_preview ?? "", "utf8") + Buffer.byteLength(entry.content ?? "", "utf8")
-        : Buffer.byteLength(entry.text, "utf8")), 0);
+    return this.entries.reduce((sum, entry) => sum + this.entryBytes(entry), 0);
+  }
+
+  /** Evicts the oldest entries so `entry` fits. Never evicts the opening user entry. */
+  private makeRoom(entry: TranscriptEntry, evictAgents: boolean): boolean {
+    const bytes = this.entryBytes(entry);
+    while (this.entries.length >= TRANSCRIPT_ENTRY_LIMIT || this.totalBytes() + bytes > TRANSCRIPT_TOTAL_LIMIT) {
+      let drop = -1;
+      for (let index = 0; index < this.entries.length; index++) {
+        const kind = this.entries[index]!.kind;
+        if (kind === "user") continue;
+        if (kind === "tool" || evictAgents) { drop = index; break; }
+      }
+      if (drop < 0) return false;
+      this.entries.splice(drop, 1);
+    }
+    return true;
   }
 
   private add(entry: TranscriptEntry): void {
-    if (this.entries.length >= TRANSCRIPT_ENTRY_LIMIT) return;
-    const remaining = TRANSCRIPT_TOTAL_LIMIT - this.totalBytes();
-    if (remaining <= 0) return;
-    if (entry.kind === "tool") {
-      const args = truncateUtf8(entry.args_preview ?? "", Math.min(TRANSCRIPT_ARGS_LIMIT, remaining));
-      const content = truncateUtf8(entry.content ?? "", Math.min(TRANSCRIPT_CONTENT_LIMIT, Math.max(0, remaining - Buffer.byteLength(args, "utf8"))));
-      this.entries.push({ kind: "tool", id: entry.id, name: entry.name, ...(args ? { args_preview: args } : {}), ...(content ? { content } : {}), ...(entry.failed ? { failed: true } : {}) });
+    if (entry.kind === "user") {
+      // Only the opening entry is a user entry, so it is always kept.
+      const text = truncateUtf8(entry.text, TRANSCRIPT_TEXT_LIMIT);
+      if (!text.trim()) return;
+      if (!this.makeRoom({ kind: "user", text }, false)) return;
+      this.entries.push({ kind: "user", text });
       return;
     }
-    const text = truncateUtf8(entry.text, Math.min(TRANSCRIPT_TEXT_LIMIT, remaining));
-    if (!text.trim()) return;
-    this.entries.push({ kind: entry.kind, text });
+    if (entry.kind === "agent") {
+      // The final assistant answer arrives last; make room for it by dropping
+      // the oldest tool entries and, if still needed, the oldest agent entries.
+      const text = truncateUtf8(entry.text, TRANSCRIPT_TEXT_LIMIT);
+      if (!text.trim()) return;
+      const next: TranscriptEntry = { kind: "agent", text };
+      if (!this.makeRoom(next, true)) return;
+      this.entries.push(next);
+      return;
+    }
+    const args = truncateUtf8(entry.args_preview ?? "", TRANSCRIPT_ARGS_LIMIT);
+    const content = truncateUtf8(entry.content ?? "", TRANSCRIPT_CONTENT_LIMIT);
+    const next: TranscriptEntry = { kind: "tool", id: entry.id, name: entry.name, ...(args ? { args_preview: args } : {}), ...(content ? { content } : {}), ...(entry.failed ? { failed: true } : {}) };
+    if (!this.makeRoom(next, false)) return;
+    this.entries.push(next);
   }
 
   onMessageEnd(message: unknown): void {
@@ -435,21 +470,38 @@ export default function (pi: ExtensionAPI): void {
     if (sessionId) await writePrivateFile(dir, path.basename(sessionIdPath), sessionId, fileMode);
     try { const directory = await open(dir, constants.O_RDONLY); await directory.sync(); await directory.close(); } catch { /* best effort */ }
   };
-  const writeSnapshot = (): Promise<void> => {
-    if (!providerVersion) return writeQueue;
-    writeQueue = writeQueue.then(writeFiles).catch(() => undefined);
-    return writeQueue;
-  };
+
   // One file per finished turn, beside the status report. The plugin worker reads
   // it in the host's copy of this directory and calls `sessions.transcript.append`.
+  // A failed write keeps the turn at the head of the queue for the next attempt,
+  // so a later turn can never overtake it.
+  let lastTurnStamp = 0;
+  const pendingTurns: TranscriptTurn[] = [];
+  const drainTranscriptTurns = async (): Promise<void> => {
+    while (pendingTurns.length > 0) {
+      if (!(await ensurePrivateDirectories(root, dir, uid, sandboxed))) return;
+      const turn = pendingTurns[0]!;
+      try {
+        lastTurnStamp = Math.max(Date.now(), lastTurnStamp + 1);
+        await writePrivateFile(dir, `${TRANSCRIPT_TURN_PREFIX}${lastTurnStamp.toString().padStart(13, "0")}-${turn.turn_id}.json`, JSON.stringify(turn), fileMode);
+        pendingTurns.shift();
+      } catch { return; }
+    }
+  };
+  const writeSnapshot = (): Promise<void> => {
+    if (!providerVersion) return writeQueue;
+    writeQueue = writeQueue.then(async () => {
+      try { await writeFiles(); } catch { /* the next write retries */ }
+      await drainTranscriptTurns();
+    }).catch(() => undefined);
+    return writeQueue;
+  };
   const flushTranscript = (): void => {
     if (!collecting || !transcript || !providerVersion) return;
     const turn = transcript.finishTurn();
     if (!turn) return;
-    writeQueue = writeQueue.then(async () => {
-      if (!(await ensurePrivateDirectories(root, dir, uid, sandboxed))) return;
-      await writePrivateFile(dir, `${TRANSCRIPT_TURN_PREFIX}${Date.now().toString().padStart(13, "0")}-${turn.turn_id}.json`, JSON.stringify(turn), fileMode);
-    }).catch(() => undefined);
+    pendingTurns.push(turn);
+    writeQueue = writeQueue.then(drainTranscriptTurns).catch(() => undefined);
   };
   const publish = (nextPrompt: Prompt | null, nextStatus: Snapshot["status"]): void => {
     if (prompt?.id !== nextPrompt?.id) handledPromptId = undefined;

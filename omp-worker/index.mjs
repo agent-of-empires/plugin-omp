@@ -1,7 +1,8 @@
 // The OMP plugin worker: forwards finished turns the companion OMP extension
 // records beside its status report to the host's `sessions.transcript.append`.
 // One worker serves every OMP pane session of the profile.
-import { readdir, readFile, unlink } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { lstat, readdir, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,8 @@ import { fileURLToPath } from "node:url";
 export const TURN_FILE = /^transcript-turn\.[A-Za-z0-9._-]+\.json$/;
 const TURN_PREFIX = "transcript-turn.";
 const DIRECTORY_NAME = /^[A-Za-z0-9_-]{1,128}$/;
+const MAX_DIRECTORIES_PER_POLL = 512;
+const INVALID_PARAMS_CODE = -32602;
 // Refusals that retrying cannot change: the turn is dropped instead of retried
 // on every poll. `handoff_pending`, timeouts and internal errors keep the file.
 export const PERMANENT_KINDS = new Set([
@@ -21,9 +24,18 @@ export const PERMANENT_KINDS = new Set([
   "invalid_text",
   "invalid_tool",
   "invalid_size",
-  "invalid_params",
   "capability_missing",
 ]);
+
+/** True when `dir` is a real directory, owned by `uid`, with mode 0700. */
+export async function safeDirectory(dir, uid) {
+  try {
+    const stat = await lstat(dir);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+    if (uid !== undefined && stat.uid !== uid) return false;
+    return (stat.mode & 0o7777) === 0o700;
+  } catch { return false; }
+}
 
 export function hooksRoot(env = process.env, uid = process.getuid?.()) {
   return env.AOE_WORKER_HOOKS_ROOT || `/tmp/aoe-hooks-${uid ?? 0}`;
@@ -50,21 +62,39 @@ export function parseTurn(text) {
 }
 
 export class TranscriptForwarder {
-  constructor({ call, root, log = () => {} }) {
+  constructor({ call, root, log = () => {}, uid = process.getuid?.() }) {
     this.call = call;
     this.root = root;
     this.log = log;
+    this.uid = uid;
+    this.cursor = "";
   }
 
   async poll() {
+    if (!(await safeDirectory(this.root, this.uid))) return;
     let dirs;
     try { dirs = await readdir(this.root, { withFileTypes: true }); } catch { return; }
+    const names = dirs
+      .filter(dir => dir.isDirectory() && DIRECTORY_NAME.test(dir.name))
+      .map(dir => dir.name)
+      .sort();
+    if (names.length === 0) return;
+    // Continue after the last directory of the previous poll, then wrap, so a
+    // root with more than 512 sessions still serves every session.
+    let start = 0;
+    if (this.cursor) {
+      const next = names.findIndex(name => name > this.cursor);
+      start = next === -1 ? 0 : next;
+    }
     let scanned = 0;
-    for (const dir of dirs) {
-      if (!dir.isDirectory() || !DIRECTORY_NAME.test(dir.name)) continue;
+    let last = this.cursor;
+    for (let offset = 0; offset < names.length && scanned < MAX_DIRECTORIES_PER_POLL; offset++) {
+      const name = names[(start + offset) % names.length];
+      scanned++;
+      last = name;
       // The directory name is the AoE session id (AOE_INSTANCE_ID).
-      if (++scanned > 512) break;
-      const dirPath = path.join(this.root, dir.name);
+      const dirPath = path.join(this.root, name);
+      if (!(await safeDirectory(dirPath, this.uid))) continue;
       let files;
       try { files = await readdir(dirPath, { withFileTypes: true }); } catch { continue; }
       const turns = files
@@ -74,27 +104,35 @@ export class TranscriptForwarder {
       for (const file of turns) {
         const filePath = path.join(dirPath, file);
         let text;
-        try { text = await readFile(filePath, "utf8"); } catch { continue; }
+        try { text = await readFile(filePath, "utf8"); } catch (error) {
+          if (error && typeof error === "object" && error.code === "ENOENT") continue;
+          this.log(`retrying turn file ${name}/${file}: ${error instanceof Error ? error.message : String(error)}`);
+          break;
+        }
         const turn = parseTurn(text);
         if (!turn) {
           await unlink(filePath).catch(() => undefined);
-          this.log(`dropping malformed turn ${dir.name}/${file}`);
+          this.log(`dropping malformed turn ${name}/${file}`);
           continue;
         }
         try {
-          await this.call("sessions.transcript.append", { session_id: dir.name, turn_id: turn.turn_id, entries: turn.entries });
+          await this.call("sessions.transcript.append", { session_id: name, turn_id: turn.turn_id, entries: turn.entries });
           await unlink(filePath).catch(() => undefined);
         } catch (error) {
           const kind = error && typeof error === "object" ? error.kind : undefined;
-          if (PERMANENT_KINDS.has(kind)) {
+          const code = error && typeof error === "object" ? error.code : undefined;
+          if (PERMANENT_KINDS.has(kind) || code === INVALID_PARAMS_CODE) {
             await unlink(filePath).catch(() => undefined);
-            this.log(`dropping turn ${turn.turn_id} for ${dir.name}: ${kind}`);
+            this.log(`dropping turn ${turn.turn_id} for ${name}: ${kind ?? code}`);
           } else {
-            this.log(`retrying turn ${turn.turn_id} for ${dir.name}: ${error instanceof Error ? error.message : String(error)}`);
+            this.log(`retrying turn ${turn.turn_id} for ${name}: ${error instanceof Error ? error.message : String(error)}`);
+            // Keep this session's later turns for the next poll so appends stay in order.
+            break;
           }
         }
       }
     }
+    this.cursor = last;
   }
 }
 
@@ -174,7 +212,12 @@ async function main() {
   clearInterval(timer);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isEntryPoint(argv1, moduleUrl) {
+  if (!argv1) return false;
+  try { return realpathSync(argv1) === realpathSync(fileURLToPath(moduleUrl)); } catch { return false; }
+}
+
+if (isEntryPoint(process.argv[1], import.meta.url)) {
   main().catch(error => {
     process.stderr.write(`omp-worker: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);
