@@ -486,9 +486,8 @@ export default function (pi: ExtensionAPI): void {
   let turnStampSeeded = false;
   // Seed from the newest turn file already in the directory so a clock that
   // moved backward across a restart never gives a new turn an earlier stamp.
-  const seedTurnStamp = async (): Promise<void> => {
-    if (turnStampSeeded) return;
-    turnStampSeeded = true;
+  const seedTurnStamp = async (): Promise<boolean> => {
+    if (turnStampSeeded) return true;
     try {
       for (const name of await readdir(dir)) {
         if (!name.startsWith(TRANSCRIPT_TURN_PREFIX)) continue;
@@ -497,17 +496,21 @@ export default function (pi: ExtensionAPI): void {
         const stamp = Number(match[1]);
         if (Number.isSafeInteger(stamp) && stamp > lastTurnStamp) lastTurnStamp = stamp;
       }
-    } catch { /* keep the clock-based stamp when the directory cannot be read */ }
+      turnStampSeeded = true;
+      return true;
+    } catch { return false; /* No write without a seed: the next drain scans again. */ }
   };
   const pendingTurns: TranscriptTurn[] = [];
   const drainTranscriptTurns = async (): Promise<void> => {
     while (pendingTurns.length > 0) {
       if (!(await ensurePrivateDirectories(root, dir, uid, sandboxed))) return;
-      await seedTurnStamp();
+      if (!(await seedTurnStamp())) return;
       const turn = pendingTurns[0]!;
       try {
         lastTurnStamp = Math.max(Date.now(), lastTurnStamp + 1);
-        await writePrivateFile(dir, `${TRANSCRIPT_TURN_PREFIX}${lastTurnStamp.toString().padStart(13, "0")}-${turn.turn_id}.json`, JSON.stringify(turn), fileMode);
+        // A safe integer stamp is at most 16 digits, so the fixed width keeps
+        // the file names in the same order as their numeric stamps.
+        await writePrivateFile(dir, `${TRANSCRIPT_TURN_PREFIX}${lastTurnStamp.toString().padStart(16, "0")}-${turn.turn_id}.json`, JSON.stringify(turn), fileMode);
         pendingTurns.shift();
       } catch { return; }
     }

@@ -41,6 +41,21 @@ export function hooksRoot(env = process.env, uid = process.getuid?.()) {
   return env.AOE_WORKER_HOOKS_ROOT || `/tmp/aoe-hooks-${uid ?? 0}`;
 }
 
+/**
+ * Order turn files by their numeric stamp, then by name. The stamp width is not
+ * fixed across every writer, so a plain string sort can forward an older turn
+ * after a newer one (`9999999999999` sorts after `10000000000000`).
+ */
+export function compareTurnFiles(left, right) {
+  const leftStamp = /^transcript-turn\.(\d+)-/.exec(left);
+  const rightStamp = /^transcript-turn\.(\d+)-/.exec(right);
+  if (leftStamp && rightStamp) {
+    const difference = Number(leftStamp[1]) - Number(rightStamp[1]);
+    if (difference !== 0) return difference < 0 ? -1 : 1;
+  }
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 /** A finished turn as written by the companion extension, or undefined when unusable. */
 export function parseTurn(text) {
   let value;
@@ -100,7 +115,7 @@ export class TranscriptForwarder {
       const turns = files
         .filter(file => file.isFile() && file.name.startsWith(TURN_PREFIX) && TURN_FILE.test(file.name))
         .map(file => file.name)
-        .sort();
+        .sort(compareTurnFiles);
       for (const file of turns) {
         const filePath = path.join(dirPath, file);
         let text;

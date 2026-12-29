@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { TranscriptForwarder } from "../omp-worker/index.mjs";
 import ompExtension, { integrationDirectory, messageText, TranscriptCollector, truncateUtf8, TRANSCRIPT_TURN_PREFIX } from "../omp-extension/index.ts";
 
 mock.module("@oh-my-pi/pi-coding-agent", () => ({ VERSION: "19.5.1" }));
@@ -204,6 +205,20 @@ test("turn stamps stay ordered across a writer restart", async () => {
     const oldStamp = Number(/^transcript-turn\.(\d+)-/.exec(oldName)![1]);
     const newStamp = Number(/^transcript-turn\.(\d+)-/.exec(newName!)![1]);
     expect(newStamp).toBeGreaterThan(oldStamp);
+
+    // The worker must forward the older turn first, even though the wider new
+    // stamp sorts before the old one as a string.
+    const newTurn = JSON.parse(readFileSync(path.join(dir, newName!), "utf8")) as { turn_id: string };
+    const forwarded: string[] = [];
+    const forwarder = new TranscriptForwarder({
+      root,
+      call: async (_method: string, params: unknown) => {
+        forwarded.push((params as { turn_id: string }).turn_id);
+        return { appended: true, last_seq: 1 };
+      },
+    });
+    await forwarder.poll();
+    expect(forwarded).toEqual(["old", newTurn.turn_id]);
   } finally {
     const shutdown = handlers.get("session_shutdown");
     if (shutdown) await Promise.resolve(shutdown());
@@ -242,6 +257,9 @@ test("shutdown retries a turn whose write failed", async () => {
     const written = JSON.parse(readFileSync(path.join(dir, names[0]!), "utf8")) as { entries: unknown[] };
     expect(written.entries.at(-1)).toEqual({ kind: "agent", text: "unsaved turn" });
   } finally {
+    // Stop the heartbeat even when an assertion failed, or it writes the turn back into the removed directory.
+    const shutdown = handlers.get("session_shutdown");
+    if (shutdown) await Promise.resolve(shutdown());
     if (previousInstanceId === undefined) delete process.env.AOE_INSTANCE_ID;
     else process.env.AOE_INSTANCE_ID = previousInstanceId;
     if (previousPane === undefined) delete process.env.TMUX_PANE;
