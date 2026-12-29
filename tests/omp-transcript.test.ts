@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { TranscriptForwarder } from "../omp-worker/index.mjs";
@@ -154,11 +154,21 @@ test("a finished OMP turn is written beside the status report", async () => {
   }
 });
 
+// A test-only hooks root. The worker's forwarder must never scan the shared
+// `/tmp/aoe-hooks-<uid>` root, where it would delete other sessions' turns.
 function startExtension(instanceId: string) {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const pi = { on: (event: string, handler: (...args: unknown[]) => unknown) => handlers.set(event, handler) } as unknown as Parameters<typeof ompExtension>[0];
-  const dir = integrationDirectory(process.getuid(), instanceId);
-  return { handlers, pi, dir, root: path.dirname(dir) };
+  const root = mkdtempSync(path.join(tmpdir(), "aoe-hooks-"));
+  chmodSync(root, 0o700);
+  const dir = path.join(root, instanceId);
+  const previousIntegrationDir = process.env.AOE_INTEGRATION_DIR;
+  process.env.AOE_INTEGRATION_DIR = dir;
+  const restoreIntegrationDir = () => {
+    if (previousIntegrationDir === undefined) delete process.env.AOE_INTEGRATION_DIR;
+    else process.env.AOE_INTEGRATION_DIR = previousIntegrationDir;
+  };
+  return { handlers, pi, dir, root, restoreIntegrationDir };
 }
 
 async function startSession(handlers: Map<string, (...args: unknown[]) => unknown>) {
@@ -182,7 +192,7 @@ test("turn stamps stay ordered across a writer restart", async () => {
   const previousInstanceId = process.env.AOE_INSTANCE_ID;
   const previousPane = process.env.TMUX_PANE;
   const instanceId = `transcript-restart-${process.pid}-${randomUUID()}`;
-  const { handlers, pi, dir, root } = startExtension(instanceId);
+  const { handlers, pi, dir, root, restoreIntegrationDir } = startExtension(instanceId);
   const oldName = `${TRANSCRIPT_TURN_PREFIX}9999999999999-old.json`;
   try {
     process.env.AOE_INSTANCE_ID = instanceId;
@@ -222,11 +232,44 @@ test("turn stamps stay ordered across a writer restart", async () => {
   } finally {
     const shutdown = handlers.get("session_shutdown");
     if (shutdown) await Promise.resolve(shutdown());
+    restoreIntegrationDir();
     if (previousInstanceId === undefined) delete process.env.AOE_INSTANCE_ID;
     else process.env.AOE_INSTANCE_ID = previousInstanceId;
     if (previousPane === undefined) delete process.env.TMUX_PANE;
     else process.env.TMUX_PANE = previousPane;
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a turn stays pending when the seed leaves no safe stamp above it", async () => {
+  const previousInstanceId = process.env.AOE_INSTANCE_ID;
+  const previousPane = process.env.TMUX_PANE;
+  const instanceId = `transcript-stamp-limit-${process.pid}-${randomUUID()}`;
+  const { handlers, pi, dir, root, restoreIntegrationDir } = startExtension(instanceId);
+  const seeded = `${TRANSCRIPT_TURN_PREFIX}9007199254740991-old.json`;
+  try {
+    process.env.AOE_INSTANCE_ID = instanceId;
+    delete process.env.TMUX_PANE;
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    chmodSync(root, 0o700);
+    mkdirSync(dir, { mode: 0o700 });
+    chmodSync(dir, 0o700);
+    writeFileSync(path.join(dir, seeded), JSON.stringify({ turn_id: "old", entries: [{ kind: "user", text: "earlier" }] }));
+    ompExtension(pi);
+    await startSession(handlers);
+    emitTurn(handlers, "unsafe stamp");
+    await new Promise(resolve => setTimeout(resolve, 100));
+    // A repeated stamp would forward turns by id, not by order, so nothing is written.
+    expect(readdirSync(dir).filter(name => name.startsWith(TRANSCRIPT_TURN_PREFIX))).toEqual([seeded]);
+  } finally {
+    const shutdown = handlers.get("session_shutdown");
+    if (shutdown) await Promise.resolve(shutdown());
+    restoreIntegrationDir();
+    if (previousInstanceId === undefined) delete process.env.AOE_INSTANCE_ID;
+    else process.env.AOE_INSTANCE_ID = previousInstanceId;
+    if (previousPane === undefined) delete process.env.TMUX_PANE;
+    else process.env.TMUX_PANE = previousPane;
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -234,7 +277,7 @@ test("shutdown retries a turn whose write failed", async () => {
   const previousInstanceId = process.env.AOE_INSTANCE_ID;
   const previousPane = process.env.TMUX_PANE;
   const instanceId = `transcript-shutdown-${process.pid}-${randomUUID()}`;
-  const { handlers, pi, dir, root } = startExtension(instanceId);
+  const { handlers, pi, dir, root, restoreIntegrationDir } = startExtension(instanceId);
   try {
     process.env.AOE_INSTANCE_ID = instanceId;
     delete process.env.TMUX_PANE;
@@ -260,10 +303,11 @@ test("shutdown retries a turn whose write failed", async () => {
     // Stop the heartbeat even when an assertion failed, or it writes the turn back into the removed directory.
     const shutdown = handlers.get("session_shutdown");
     if (shutdown) await Promise.resolve(shutdown());
+    restoreIntegrationDir();
     if (previousInstanceId === undefined) delete process.env.AOE_INSTANCE_ID;
     else process.env.AOE_INSTANCE_ID = previousInstanceId;
     if (previousPane === undefined) delete process.env.TMUX_PANE;
     else process.env.TMUX_PANE = previousPane;
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 });

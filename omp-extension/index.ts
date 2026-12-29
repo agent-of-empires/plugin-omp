@@ -507,6 +507,9 @@ export default function (pi: ExtensionAPI): void {
       if (!(await seedTurnStamp())) return;
       const turn = pendingTurns[0]!;
       try {
+        // A stamp past the safe-integer limit cannot increase, and two turns with one
+        // stamp sort by their ids instead of their order. Keep the turn pending.
+        if (lastTurnStamp >= Number.MAX_SAFE_INTEGER) return;
         lastTurnStamp = Math.max(Date.now(), lastTurnStamp + 1);
         // A safe integer stamp is at most 16 digits, so the fixed width keeps
         // the file names in the same order as their numeric stamps.
