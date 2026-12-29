@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import ompExtension, { integrationDirectory, messageText, TranscriptCollector, truncateUtf8, TRANSCRIPT_TURN_PREFIX } from "../omp-extension/index.ts";
@@ -78,6 +78,23 @@ test("the final assistant answer survives the 1 MiB total limit", () => {
   expect(entries.at(-1)).toEqual({ kind: "agent", text: "final answer" });
 });
 
+test("evicts the oldest tool entry before an earlier assistant entry", () => {
+  const collector = new TranscriptCollector();
+  collector.onMessageEnd({ role: "user", content: "start" });
+  collector.onMessageEnd({ role: "assistant", content: [{ type: "text", text: "plan" }] });
+  for (let index = 0; index < 125; index++) {
+    collector.onToolStart({ toolCallId: `call-${index}`, toolName: "read", args: { index } });
+    collector.onToolEnd({ toolCallId: `call-${index}`, toolName: "read", result: "ok", isError: false });
+  }
+  collector.onMessageEnd({ role: "assistant", content: [{ type: "text", text: "final answer" }] });
+  const entries = collector.finishTurn()!.entries;
+  expect(entries.length).toBe(127);
+  expect(entries[0]).toEqual({ kind: "user", text: "start" });
+  expect(entries[1]).toEqual({ kind: "agent", text: "plan" });
+  expect(entries.filter(entry => entry.kind === "tool")).toHaveLength(124);
+  expect(entries.at(-1)).toEqual({ kind: "agent", text: "final answer" });
+});
+
 test("truncateUtf8 keeps a valid string within the byte budget", () => {
   const cut = truncateUtf8("aé😀b", 5);
   expect(Buffer.byteLength(cut)).toBeLessThanOrEqual(5);
@@ -128,6 +145,103 @@ test("a finished OMP turn is written beside the status report", async () => {
   } finally {
     const shutdown = handlers.get("session_shutdown");
     if (shutdown) await Promise.resolve(shutdown());
+    if (previousInstanceId === undefined) delete process.env.AOE_INSTANCE_ID;
+    else process.env.AOE_INSTANCE_ID = previousInstanceId;
+    if (previousPane === undefined) delete process.env.TMUX_PANE;
+    else process.env.TMUX_PANE = previousPane;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function startExtension(instanceId: string) {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const pi = { on: (event: string, handler: (...args: unknown[]) => unknown) => handlers.set(event, handler) } as unknown as Parameters<typeof ompExtension>[0];
+  const dir = integrationDirectory(process.getuid(), instanceId);
+  return { handlers, pi, dir, root: path.dirname(dir) };
+}
+
+async function startSession(handlers: Map<string, (...args: unknown[]) => unknown>) {
+  await handlers.get("session_start")?.({}, {
+    agent: { kind: "main" },
+    isIdle: () => true,
+    sessionManager: { getSessionId: () => "provider-session" },
+    ui: { onTerminalInput: () => () => {} },
+  });
+}
+
+function emitTurn(handlers: Map<string, (...args: unknown[]) => unknown>, text: string) {
+  handlers.get("agent_start")?.();
+  handlers.get("message_end")?.({ message: { role: "user", content: "hello" } });
+  handlers.get("agent_start")?.();
+  handlers.get("message_end")?.({ message: { role: "assistant", content: [{ type: "text", text }] } });
+  handlers.get("agent_end")?.({});
+}
+
+test("turn stamps stay ordered across a writer restart", async () => {
+  const previousInstanceId = process.env.AOE_INSTANCE_ID;
+  const previousPane = process.env.TMUX_PANE;
+  const instanceId = `transcript-restart-${process.pid}-${randomUUID()}`;
+  const { handlers, pi, dir, root } = startExtension(instanceId);
+  const oldName = `${TRANSCRIPT_TURN_PREFIX}9999999999999-old.json`;
+  try {
+    process.env.AOE_INSTANCE_ID = instanceId;
+    delete process.env.TMUX_PANE;
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    chmodSync(root, 0o700);
+    mkdirSync(dir, { mode: 0o700 });
+    chmodSync(dir, 0o700);
+    writeFileSync(path.join(dir, oldName), JSON.stringify({ turn_id: "old", entries: [{ kind: "user", text: "earlier" }] }));
+    ompExtension(pi);
+    await startSession(handlers);
+    emitTurn(handlers, "new turn");
+
+    let newName: string | undefined;
+    for (let attempt = 0; attempt < 100 && !newName; attempt++) {
+      newName = readdirSync(dir).find(name => name.startsWith(TRANSCRIPT_TURN_PREFIX) && name !== oldName && name.endsWith(".json"));
+      if (!newName) await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    expect(newName).toBeDefined();
+    const oldStamp = Number(/^transcript-turn\.(\d+)-/.exec(oldName)![1]);
+    const newStamp = Number(/^transcript-turn\.(\d+)-/.exec(newName!)![1]);
+    expect(newStamp).toBeGreaterThan(oldStamp);
+  } finally {
+    const shutdown = handlers.get("session_shutdown");
+    if (shutdown) await Promise.resolve(shutdown());
+    if (previousInstanceId === undefined) delete process.env.AOE_INSTANCE_ID;
+    else process.env.AOE_INSTANCE_ID = previousInstanceId;
+    if (previousPane === undefined) delete process.env.TMUX_PANE;
+    else process.env.TMUX_PANE = previousPane;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("shutdown retries a turn whose write failed", async () => {
+  const previousInstanceId = process.env.AOE_INSTANCE_ID;
+  const previousPane = process.env.TMUX_PANE;
+  const instanceId = `transcript-shutdown-${process.pid}-${randomUUID()}`;
+  const { handlers, pi, dir, root } = startExtension(instanceId);
+  try {
+    process.env.AOE_INSTANCE_ID = instanceId;
+    delete process.env.TMUX_PANE;
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    chmodSync(root, 0o700);
+    mkdirSync(dir, { mode: 0o700 });
+    chmodSync(dir, 0o700);
+    ompExtension(pi);
+    await startSession(handlers);
+    // A directory that is not 0700 makes the turn write fail, so the turn stays pending.
+    chmodSync(dir, 0o500);
+    emitTurn(handlers, "unsaved turn");
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(readdirSync(dir).filter(name => name.startsWith(TRANSCRIPT_TURN_PREFIX))).toEqual([]);
+    chmodSync(dir, 0o700);
+
+    await handlers.get("session_shutdown")?.();
+    const names = readdirSync(dir).filter(name => name.startsWith(TRANSCRIPT_TURN_PREFIX));
+    expect(names).toHaveLength(1);
+    const written = JSON.parse(readFileSync(path.join(dir, names[0]!), "utf8")) as { entries: unknown[] };
+    expect(written.entries.at(-1)).toEqual({ kind: "agent", text: "unsaved turn" });
+  } finally {
     if (previousInstanceId === undefined) delete process.env.AOE_INSTANCE_ID;
     else process.env.AOE_INSTANCE_ID = previousInstanceId;
     if (previousPane === undefined) delete process.env.TMUX_PANE;

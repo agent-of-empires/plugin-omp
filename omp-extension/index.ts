@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
-import { mkdir, open, rename, unlink } from "node:fs/promises";
+import { mkdir, open, readdir, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionAskDialogQuestion, ExtensionAskDialogResult, ExtensionUIDialogOptions } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 
@@ -112,15 +112,22 @@ export class TranscriptCollector {
     return this.entries.reduce((sum, entry) => sum + this.entryBytes(entry), 0);
   }
 
-  /** Evicts the oldest entries so `entry` fits. Never evicts the opening user entry. */
+  /**
+   * Evicts the oldest entries so `entry` fits. Never evicts the opening user
+   * entry. Evicts tool entries before agent entries, and agent entries only
+   * when `evictAgents` is set.
+   */
   private makeRoom(entry: TranscriptEntry, evictAgents: boolean): boolean {
     const bytes = this.entryBytes(entry);
     while (this.entries.length >= TRANSCRIPT_ENTRY_LIMIT || this.totalBytes() + bytes > TRANSCRIPT_TOTAL_LIMIT) {
       let drop = -1;
       for (let index = 0; index < this.entries.length; index++) {
-        const kind = this.entries[index]!.kind;
-        if (kind === "user") continue;
-        if (kind === "tool" || evictAgents) { drop = index; break; }
+        if (this.entries[index]!.kind === "tool") { drop = index; break; }
+      }
+      if (drop < 0 && evictAgents) {
+        for (let index = 0; index < this.entries.length; index++) {
+          if (this.entries[index]!.kind === "agent") { drop = index; break; }
+        }
       }
       if (drop < 0) return false;
       this.entries.splice(drop, 1);
@@ -476,10 +483,27 @@ export default function (pi: ExtensionAPI): void {
   // A failed write keeps the turn at the head of the queue for the next attempt,
   // so a later turn can never overtake it.
   let lastTurnStamp = 0;
+  let turnStampSeeded = false;
+  // Seed from the newest turn file already in the directory so a clock that
+  // moved backward across a restart never gives a new turn an earlier stamp.
+  const seedTurnStamp = async (): Promise<void> => {
+    if (turnStampSeeded) return;
+    turnStampSeeded = true;
+    try {
+      for (const name of await readdir(dir)) {
+        if (!name.startsWith(TRANSCRIPT_TURN_PREFIX)) continue;
+        const match = /^transcript-turn\.(\d+)-/.exec(name);
+        if (!match) continue;
+        const stamp = Number(match[1]);
+        if (Number.isSafeInteger(stamp) && stamp > lastTurnStamp) lastTurnStamp = stamp;
+      }
+    } catch { /* keep the clock-based stamp when the directory cannot be read */ }
+  };
   const pendingTurns: TranscriptTurn[] = [];
   const drainTranscriptTurns = async (): Promise<void> => {
     while (pendingTurns.length > 0) {
       if (!(await ensurePrivateDirectories(root, dir, uid, sandboxed))) return;
+      await seedTurnStamp();
       const turn = pendingTurns[0]!;
       try {
         lastTurnStamp = Math.max(Date.now(), lastTurnStamp + 1);
@@ -720,6 +744,12 @@ export default function (pi: ExtensionAPI): void {
     clearInterval(heartbeat);
     unlisten?.();
     await writeQueue;
+    // A transient failure of the final turn write leaves it pending; retry it
+    // once before exit, and report it when it still cannot be saved.
+    await drainTranscriptTurns();
+    if (pendingTurns.length > 0) {
+      process.stderr.write(`omp extension: ${pendingTurns.length} transcript turn(s) remain unsaved\n`);
+    }
     if (!safeDirectorySync(root, uid, sandboxed, true) || !safeDirectorySync(dir, uid, sandboxed)) return;
     // The session id stays: the host flushes it after this process exits, and the
     // launch-scoped leaf keeps it from ever being read as a later launch's.
