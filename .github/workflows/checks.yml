@@ -25,13 +25,46 @@ jobs:
         run: cargo test --locked --manifest-path tests/manifest/Cargo.toml
 
   omp-extension:
-    name: OMP extension tests
+    name: OMP extension and ACP proxy tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # The ACP proxy tests run `bin/omp-proxy`, which needs node 22.18 or newer.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
       - run: cd omp-extension && bun test ../tests
+
+  acp-proxy-host:
+    name: ACP proxy on the pinned AoE
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install tmux
+        run: command -v tmux || { sudo apt-get update && sudo apt-get install -y tmux; }
+      - name: Download the pinned AoE release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AOE_VERSION: "1.31.0"
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh release download "v$AOE_VERSION" --repo agent-of-empires/agent-of-empires \
+            --pattern 'aoe-linux-amd64.tar.gz*'
+          sha256sum -c aoe-linux-amd64.tar.gz.sha256
+          tar -xzf aoe-linux-amd64.tar.gz aoe-linux-amd64
+          echo "AOE_BIN=$RUNNER_TEMP/aoe-linux-amd64" >> "$GITHUB_ENV"
+      - run: bun test ./tests/aoe-e2e.ts

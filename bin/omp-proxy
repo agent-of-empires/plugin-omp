@@ -1,0 +1,5 @@
+#!/bin/sh
+# The ACP proxy AoE launches in front of `omp acp`. `node` comes from the daemon's
+# PATH and must run TypeScript without a flag (22.18 or newer). Without one, AoE
+# starts `omp acp` directly.
+exec node -- "$(dirname -- "$0")/../src/proxy.ts" "$@"

@@ -1,21 +1,31 @@
 # OMP integration for Agent of Empires
 
-Provider-native OMP session status and explicit approval/question replies in AoE's terminal session list. This repository was scaffolded from the [official AoE plugin template](https://github.com/agent-of-empires/plugin-template), then specialized for the paired integration; the template's generic JSON-RPC worker is omitted because this manifest does not declare a worker runtime.
+Provider-native OMP session status and explicit approval/question replies in AoE's terminal session list, and a pass-through ACP proxy for OMP's structured view. This repository was scaffolded from the [official AoE plugin template](https://github.com/agent-of-empires/plugin-template), then specialized for the paired integration; the template's generic JSON-RPC worker is omitted because this manifest does not declare a worker runtime.
 
 ## Separate runtime targets
 
-This repository contains two runtime targets:
+This repository contains three runtime targets:
 
-- `aoe-plugin.toml` is the AoE plugin manifest. From a checkout, install it with `aoe plugin install --dev .` and approve its `session.integration` capability through AoE's normal install flow. The id sits in the reserved `agent-of-empires.*` namespace, so a plain `aoe plugin install` or `gh:` install is refused until core's featured index pins a release of this repository.
+- `aoe-plugin.toml` is the AoE plugin manifest. From a checkout, install it with `aoe plugin install --dev .` and approve its `session.integration` and `acp.agent.provide` capabilities through AoE's normal install flow. The id sits in the reserved `agent-of-empires.*` namespace, so a plain `aoe plugin install` or `gh:` install is refused until core's featured index pins a release of this repository.
 - `omp-extension/` is the provider-native OMP extension. The manifest declares it under `agent_integrations.extension`, so AoE offers to install `omp-extension/index.ts` as `extensions/agent-of-empires-omp.ts` in OMP's config directory on the first OMP session. You can instead install it manually with `omp plugin install "$PWD/omp-extension"`; use one install path so OMP does not load two copies. Both artifacts support stable OMP releases from `18.10.4` up to, but excluding, `20.0.0`; `18.10.3` lacks the approval-key API required by the native reply bridge.
+- `bin/omp-proxy` is the ACP proxy for OMP's structured view. See [Structured view (ACP proxy)](#structured-view-acp-proxy).
 
 Future OMP 18.x and 19.x releases are assumed compatible under SemVer; regressions will be patched as needed. Prereleases are excluded by the version requirements. The disposable-HOME report smoke previously passed on `18.10.4`, `18.11.1`, `18.11.3`, and `18.16.0`, and passed on `19.7.1` when that release was added to the supported range. The 19.x range extension was checked against `19.0.1`'s published extension typings, where the extension API this adapter uses (the `VERSION` export, `ExtensionAPI.pi`, `ui.askDialog`, `ui.approve`, `ui.onTerminalInput`, the lifecycle/approval events, and the `app.approval.approve` and `tui.select.cancel` keybindings) is unchanged; not every supported release has been individually verified in the smoke.
 
-This manifest requires AoE `1.29.0` or newer: it declares `api_version = 46` and `aoe_version = ">=1.29.0"`. AoE `1.29.0` is the first release that accepts API 46, including the companion-extension declaration (API 46), the declared pane rules used for status whenever the launch has no fresh report (agent-of-empires#6818, API 39), and the `extension_sidecar` capture backend (agent-of-empires#6060, API 34). Hosts older than `1.29.0` reject the manifest with an unsupported-API-version or incompatible-host-version error and keep the bundled OMP fallback, so an older host cannot load this plugin. An approved, enabled declaration supersedes that fallback for `omp`, which is what makes the released plugin authoritative.
+This manifest requires AoE `1.31.0` or newer, below `2.0.0`: it declares `api_version = 74` and `aoe_version = ">=1.31.0, <2.0.0"`. AoE `1.31.0` is the first release that accepts API 74 and ACP proxy protocol 2. Older hosts reject the manifest with an unsupported-API-version or incompatible-host-version error and keep the bundled OMP fallback, so an older host cannot load this plugin. An approved, enabled declaration supersedes that fallback for `omp`, which is what makes the released plugin authoritative.
 
 The manifest declares OMP's command, launch flags, sandbox environment, resume and capture behavior, and status detection. Status is the extension's report whenever a fresh one describes this launch. While the launch has none, which covers both the moment before the first publication and a report that has gone stale, declared pane rules read the screen: the terminal errors and error banner, the ask, approval, selector and question footers, the retry countdown and labels, loader frames carrying an interrupt hint, and the interrupt row above the turn timer. The lowest marker on screen wins, as in the bundled OMP adapter: an error or prompt rule accepts only rows below it that cannot open a newer marker, and an activity rule counts only near the bottom. Nothing matching reads idle. They stay coarser than that adapter, since a rule is a single regex of at most 256 bytes; that approximation applies only while a fresh report is missing. The extension writes the provider session ID into the session's AoE integration directory as `session_id.<launch id>`, taken from the `AOE_SESSION_SOURCE` the launch sets, so an earlier launch's id is never read as this launch's conversation; the same ID in reports is correlation only. A sandboxed launch mounts that directory and names it in `AOE_INTEGRATION_DIR`, so the extension writes where the host reads without deriving a path from a uid it does not have. A rootful container writes these files as root with mode 0644 inside the host-owned 0700 mount, so a non-root host can read them, and the extension accepts the host-owned mount and host-written 0600 reply.
 
 Install the manifest with AoE's plugin manager. Accept AoE's offer to install the companion extension when it first creates an OMP session, or install the extension manually with `omp plugin install "$PWD/omp-extension"`. Use one extension install path. Existing OMP sessions do not load newly installed extensions; restart the OMP process or start a new OMP session.
+
+## Structured view (ACP proxy)
+
+The manifest takes over AoE's built-in `omp` agent in the structured view. AoE starts `bin/omp-proxy` in front of the same `omp acp` command. The proxy relays that stream unchanged and only adds its hello to the `initialize` result, so a structured session looks as it did before.
+
+- The proxy needs `node` 22.18 or newer on the AoE daemon's `PATH`, to run its TypeScript sources without a build. In a sandboxed session the proxy still runs on the host.
+- When the proxy cannot start, AoE starts plain `omp acp` and the session shows an "Oh My Pi features unavailable" notice.
+- AoE lists no sessions to import from a proxied agent, so importing an OMP session is unavailable while the plugin is active ([agent-of-empires#7797](https://github.com/agent-of-empires/agent-of-empires/issues/7797)).
+- AoE does not probe a proxied agent, so its model and mode choices appear after the first OMP session.
 
 ## Behavior
 
@@ -37,7 +47,13 @@ The AoE manifest grant authorizes AoE's integration report and reply path; it do
 cd omp-extension && bun test ../tests
 ```
 
-Validate the manifest against the pinned AoE API 46 schema with `cargo test --locked --manifest-path tests/manifest/Cargo.toml`. The pin is AoE `v1.29.0`, the first release whose host accepts API 46, so the test asserts the shipped manifest validates cleanly there, that the declarations are rejected at `api_version = 20`, that the pane rules are rejected at `api_version = 38`, and that the extension declaration is rejected at `api_version = 45`.
+`src/proxy-sdk/` is copied from [plugin-claude](https://github.com/agent-of-empires/plugin-claude/tree/c3c2fa6/src/proxy-sdk). The changes are `.ts` import paths and no constructor parameter properties, so node can strip the types. `tests/aoe-e2e.ts` runs the proxy on a released AoE with a fake `omp` and its own `HOME`. It needs tmux:
+
+```bash
+AOE_BIN=/path/to/aoe-1.31.0 bun test ./tests/aoe-e2e.ts
+```
+
+Validate the manifest against the pinned AoE API 74 schema with `cargo test --locked --manifest-path tests/manifest/Cargo.toml`. The pin is AoE `v1.31.0`, the first release whose host accepts API 74, so the test asserts the shipped manifest validates cleanly there, that the declarations are rejected at `api_version = 20`, that the pane rules are rejected at `api_version = 38`, and that the extension declaration is rejected at `api_version = 45`.
 
 The runtime smoke uses an isolated disposable `HOME`, exercises OMP extension loading and report publication without submitting a prompt to a model, and does not modify the user's OMP configuration:
 
