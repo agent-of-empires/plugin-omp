@@ -2,9 +2,9 @@
 mod tests {
     use aoe_plugin_api::{
         agent_integration::{
-            AgentCaptureBackend, AgentCaptureContext, AgentDetectionMode, AgentIntegrationStatus,
-            AgentPaneRuleDeclaration, AgentResumeDeclaration, AgentYoloDeclaration,
-            PaneRuleMatcher,
+            AcpFailurePolicy, AgentCaptureBackend, AgentCaptureContext, AgentDetectionMode,
+            AgentIntegrationStatus, AgentPaneRuleDeclaration, AgentResumeDeclaration,
+            AgentYoloDeclaration, PaneRuleMatcher,
         },
         ManifestError, PluginManifest,
     };
@@ -20,18 +20,19 @@ mod tests {
             .to_owned()
     }
 
-    /// The pinned host accepts API 47, so the shipped manifest must validate cleanly there.
+    /// The pinned host accepts API 74, so the shipped manifest must validate cleanly there.
     #[test]
     fn manifest_matches_omp_agent_contract() {
         let manifest: PluginManifest = toml::from_str(include_str!("../../../aoe-plugin.toml"))
             .expect("plugin manifest must parse against the pinned AoE schema");
         if let Err(error) = manifest.validate() {
-            panic!("the manifest must validate against the pinned API 47 host: {error:?}");
+            panic!("the manifest must validate against the pinned API 74 host: {error:?}");
         }
-        assert_eq!(manifest.api_version, 47);
-        assert_eq!(manifest.aoe_version.as_deref(), Some(">=1.30.0"));
-        assert!(manifest.host_compat("1.30.0").is_ok());
-        assert!(manifest.host_compat("1.29.0").is_err());
+        assert_eq!(manifest.api_version, 74);
+        assert_eq!(manifest.aoe_version.as_deref(), Some(">=1.31.0, <2.0.0"));
+        assert!(manifest.host_compat("1.31.0").is_ok());
+        assert!(manifest.host_compat("1.30.0").is_err());
+        assert!(manifest.host_compat("2.0.0").is_err());
         // Both files are bumped together by release-please, so compare them instead of
         // pinning a literal that goes stale on every release.
         assert_eq!(
@@ -77,7 +78,12 @@ mod tests {
             ),
             result => panic!("expected API 46 to reject the transcript grant: {result:?}"),
         }
-        for capability in ["runtime.worker", "session.integration", "session.transcript.provide"] {
+        for capability in [
+            "runtime.worker",
+            "session.integration",
+            "session.transcript.provide",
+            "acp.agent.provide",
+        ] {
             assert!(
                 manifest.capabilities.iter().any(|cap| cap.as_str() == capability),
                 "missing capability {capability}"
@@ -173,6 +179,28 @@ mod tests {
             );
         }
         assert!(integration.reply_fallback.is_none());
+    }
+
+    /// The proxy takes over core's built-in `omp` agent and wraps the same `omp acp`.
+    #[test]
+    fn acp_declaration_wraps_the_built_in_omp_agent() {
+        let manifest: PluginManifest = toml::from_str(include_str!("../../../aoe-plugin.toml"))
+            .expect("plugin manifest must parse against the pinned AoE schema");
+        let integration = &manifest.agent_integrations[0];
+        let acp = integration.acp.as_ref().expect("acp");
+        // Core only lets a takeover use the tool's own id.
+        assert_eq!(acp.id, integration.tool);
+        // An adapter or adapter arguments would replace the bundled `omp acp`.
+        assert!(acp.adapter.is_none() && acp.adapter_args.is_empty());
+        assert_eq!(acp.failure_policy, AcpFailurePolicy::NeutralBoot);
+        assert_eq!(
+            acp.compat
+                .as_ref()
+                .and_then(|compat| compat.expected_agent_name.as_deref()),
+            Some("omp")
+        );
+        // Written by the runtime build step, beside the worker launcher.
+        assert_eq!(acp.proxy.command, ".aoe-build/omp-proxy");
     }
 
     /// The pinned host reads `contains` against the lowered capture and `regex`
