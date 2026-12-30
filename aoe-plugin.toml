@@ -1,10 +1,21 @@
 id = "agent-of-empires.omp"
 name = "Oh My Pi Integration"
 version = "0.9.1"
-api_version = 46
-aoe_version = ">=1.29.0"
-description = "OMP-native session status and explicit approval/question replies through AoE's terminal session list. Includes the companion OMP runtime extension."
-capabilities = ["session.integration"]
+api_version = 47
+aoe_version = ">=1.30.0"
+description = "OMP-native session status, pane transcript turns and explicit approval/question replies through AoE's terminal session list. Includes the companion OMP runtime extension."
+capabilities = ["runtime.worker", "session.integration", "session.transcript.provide"]
+
+# The worker forwards finished OMP turns the companion extension records beside
+# its status report to `sessions.transcript.append`, so a pane session renders
+# as structured cards. The build step writes the host-relative launcher.
+[runtime]
+kind = "command"
+command = [".aoe-build/omp-worker"]
+
+[[runtime.build]]
+command = ["node", "scripts/write-worker-launcher.mjs"]
+platforms = ["linux", "macos"]
 
 [[agent_integrations]]
 tool = "omp"

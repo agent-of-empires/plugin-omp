@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
-import { mkdir, open, rename, unlink } from "node:fs/promises";
+import { mkdir, open, readdir, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionAskDialogQuestion, ExtensionAskDialogResult, ExtensionUIDialogOptions } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 
@@ -42,6 +42,166 @@ const HEARTBEAT_MS = 5_000;
 const MAX_REPLY_BYTES = 1_048_576;
 const REPLY_KEY = "F12";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export type TranscriptEntry =
+  | { kind: "user"; text: string }
+  | { kind: "agent"; text: string }
+  | { kind: "tool"; id: string; name: string; args_preview?: string; content?: string; failed?: boolean };
+export type TranscriptTurn = { turn_id: string; entries: TranscriptEntry[] };
+export const TRANSCRIPT_TURN_PREFIX = "transcript-turn.";
+const TRANSCRIPT_TEXT_LIMIT = 65_536;
+const TRANSCRIPT_ARGS_LIMIT = 16_384;
+const TRANSCRIPT_CONTENT_LIMIT = 65_536;
+const TRANSCRIPT_ENTRY_LIMIT = 127;
+const TRANSCRIPT_TOTAL_LIMIT = 1_048_576;
+
+/** Cut text to a UTF-8 byte limit without splitting a code point. */
+export function truncateUtf8(text: string, maxBytes: number): string {
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes <= maxBytes) return text;
+  if (maxBytes <= 0) return "";
+  const buffer = Buffer.from(text, "utf8");
+  let end = maxBytes;
+  // A continuation byte at the cut means the code point that owns it does not fit.
+  if ((buffer[end]! & 0xc0) === 0x80) {
+    while (end > 0 && (buffer[end]! & 0xc0) === 0x80) end--;
+  }
+  return buffer.subarray(0, end).toString("utf8");
+}
+
+/** Plain text of an OMP message: a string or its text content blocks. */
+export function messageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((block): block is { type: "text"; text: string } =>
+      isRecord(block) && block.type === "text" && typeof block.text === "string")
+    .map(block => block.text)
+    .join("\n");
+}
+
+/** Plain text of a tool result, which may be a message or any value. */
+export function toolResultText(result: unknown): string {
+  if (typeof result === "string") return result;
+  if (isRecord(result)) {
+    const text = messageText(result.content);
+    if (text) return text;
+    if (typeof result.text === "string") return result.text;
+  }
+  if (result === undefined) return "";
+  try { return JSON.stringify(result) ?? ""; } catch { return ""; }
+}
+
+/** Collects the entries of one finished OMP turn for `sessions.transcript.append`. */
+export class TranscriptCollector {
+  private entries: TranscriptEntry[] = [];
+  private toolArgs = new Map<string, unknown>();
+
+  reset(): void {
+    this.entries = [];
+    this.toolArgs.clear();
+  }
+
+  private entryBytes(entry: TranscriptEntry): number {
+    return entry.kind === "tool"
+      ? Buffer.byteLength(entry.args_preview ?? "", "utf8") + Buffer.byteLength(entry.content ?? "", "utf8")
+      : Buffer.byteLength(entry.text, "utf8");
+  }
+
+  private totalBytes(): number {
+    return this.entries.reduce((sum, entry) => sum + this.entryBytes(entry), 0);
+  }
+
+  /**
+   * Evicts the oldest entries so `entry` fits. Never evicts the opening user
+   * entry. Evicts tool entries before agent entries, and agent entries only
+   * when `evictAgents` is set.
+   */
+  private makeRoom(entry: TranscriptEntry, evictAgents: boolean): boolean {
+    const bytes = this.entryBytes(entry);
+    while (this.entries.length >= TRANSCRIPT_ENTRY_LIMIT || this.totalBytes() + bytes > TRANSCRIPT_TOTAL_LIMIT) {
+      let drop = -1;
+      for (let index = 0; index < this.entries.length; index++) {
+        if (this.entries[index]!.kind === "tool") { drop = index; break; }
+      }
+      if (drop < 0 && evictAgents) {
+        for (let index = 0; index < this.entries.length; index++) {
+          if (this.entries[index]!.kind === "agent") { drop = index; break; }
+        }
+      }
+      if (drop < 0) return false;
+      this.entries.splice(drop, 1);
+    }
+    return true;
+  }
+
+  private add(entry: TranscriptEntry): void {
+    if (entry.kind === "user") {
+      // Only the opening entry is a user entry, so it is always kept.
+      const text = truncateUtf8(entry.text, TRANSCRIPT_TEXT_LIMIT);
+      if (!text.trim()) return;
+      if (!this.makeRoom({ kind: "user", text }, false)) return;
+      this.entries.push({ kind: "user", text });
+      return;
+    }
+    if (entry.kind === "agent") {
+      // The final assistant answer arrives last; make room for it by dropping
+      // the oldest tool entries and, if still needed, the oldest agent entries.
+      const text = truncateUtf8(entry.text, TRANSCRIPT_TEXT_LIMIT);
+      if (!text.trim()) return;
+      const next: TranscriptEntry = { kind: "agent", text };
+      if (!this.makeRoom(next, true)) return;
+      this.entries.push(next);
+      return;
+    }
+    const args = truncateUtf8(entry.args_preview ?? "", TRANSCRIPT_ARGS_LIMIT);
+    const content = truncateUtf8(entry.content ?? "", TRANSCRIPT_CONTENT_LIMIT);
+    const next: TranscriptEntry = { kind: "tool", id: entry.id, name: entry.name, ...(args ? { args_preview: args } : {}), ...(content ? { content } : {}), ...(entry.failed ? { failed: true } : {}) };
+    if (!this.makeRoom(next, false)) return;
+    this.entries.push(next);
+  }
+
+  onMessageEnd(message: unknown): void {
+    if (!isRecord(message)) return;
+    if (message.role === "user") {
+      // A user entry must open the turn; only the prompt that started it counts.
+      if (this.entries.length > 0) return;
+      const text = messageText(message.content);
+      if (text.trim()) this.add({ kind: "user", text });
+      return;
+    }
+    if (message.role !== "assistant") return;
+    const text = messageText(message.content);
+    if (text.trim()) this.add({ kind: "agent", text });
+  }
+
+  onToolStart(event: unknown): void {
+    if (!isRecord(event) || typeof event.toolCallId !== "string") return;
+    this.toolArgs.set(event.toolCallId, event.args);
+  }
+
+  onToolEnd(event: unknown): void {
+    if (!isRecord(event) || typeof event.toolCallId !== "string" || typeof event.toolName !== "string") return;
+    const id = truncateUtf8(event.toolCallId, 256);
+    const name = truncateUtf8(event.toolName, 256);
+    const args = this.toolArgs.get(event.toolCallId);
+    this.toolArgs.delete(event.toolCallId);
+    if (!id || !name) return;
+    let argsPreview = "";
+    if (args !== undefined) {
+      try { argsPreview = JSON.stringify(args) ?? ""; } catch { argsPreview = ""; }
+    }
+    const entry: TranscriptEntry = { kind: "tool", id, name, args_preview: argsPreview, content: toolResultText(event.result), failed: event.isError === true };
+    this.add(entry);
+  }
+
+  finishTurn(): TranscriptTurn | null {
+    if (this.entries.length === 0) { this.reset(); return null; }
+    const turn = { turn_id: randomUUID(), entries: this.entries };
+    this.reset();
+    return turn;
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -301,6 +461,8 @@ export default function (pi: ExtensionAPI): void {
   let approvalBindings: string[] = [];
   let cancelBindings: string[] = [];
   let handledPromptId: string | undefined;
+  let transcript: TranscriptCollector | undefined;
+  let collecting = false;
 
   let providerVersion = "";
   const currentSnapshot = (): Snapshot => ({ schema_version: 1, instance_id: instanceId, provider_version: providerVersion, provider_session_id: sessionId,
@@ -315,10 +477,61 @@ export default function (pi: ExtensionAPI): void {
     if (sessionId) await writePrivateFile(dir, path.basename(sessionIdPath), sessionId, fileMode);
     try { const directory = await open(dir, constants.O_RDONLY); await directory.sync(); await directory.close(); } catch { /* best effort */ }
   };
+
+  // One file per finished turn, beside the status report. The plugin worker reads
+  // it in the host's copy of this directory and calls `sessions.transcript.append`.
+  // A failed write keeps the turn at the head of the queue for the next attempt,
+  // so a later turn can never overtake it.
+  let lastTurnStamp = 0;
+  let turnStampSeeded = false;
+  // Seed from the newest turn file already in the directory so a clock that
+  // moved backward across a restart never gives a new turn an earlier stamp.
+  const seedTurnStamp = async (): Promise<boolean> => {
+    if (turnStampSeeded) return true;
+    try {
+      for (const name of await readdir(dir)) {
+        if (!name.startsWith(TRANSCRIPT_TURN_PREFIX)) continue;
+        const match = /^transcript-turn\.(\d+)-/.exec(name);
+        if (!match) continue;
+        const stamp = Number(match[1]);
+        if (Number.isSafeInteger(stamp) && stamp > lastTurnStamp) lastTurnStamp = stamp;
+      }
+      turnStampSeeded = true;
+      return true;
+    } catch { return false; /* No write without a seed: the next drain scans again. */ }
+  };
+  const pendingTurns: TranscriptTurn[] = [];
+  const drainTranscriptTurns = async (): Promise<void> => {
+    while (pendingTurns.length > 0) {
+      if (!(await ensurePrivateDirectories(root, dir, uid, sandboxed))) return;
+      if (!(await seedTurnStamp())) return;
+      const turn = pendingTurns[0]!;
+      try {
+        // A stamp past the safe-integer limit cannot increase, and two turns with one
+        // stamp sort by their ids instead of their order. Keep the turn pending.
+        if (lastTurnStamp >= Number.MAX_SAFE_INTEGER) return;
+        lastTurnStamp = Math.max(Date.now(), lastTurnStamp + 1);
+        // A safe integer stamp is at most 16 digits, so the fixed width keeps
+        // the file names in the same order as their numeric stamps.
+        await writePrivateFile(dir, `${TRANSCRIPT_TURN_PREFIX}${lastTurnStamp.toString().padStart(16, "0")}-${turn.turn_id}.json`, JSON.stringify(turn), fileMode);
+        pendingTurns.shift();
+      } catch { return; }
+    }
+  };
   const writeSnapshot = (): Promise<void> => {
     if (!providerVersion) return writeQueue;
-    writeQueue = writeQueue.then(writeFiles).catch(() => undefined);
+    writeQueue = writeQueue.then(async () => {
+      try { await writeFiles(); } catch { /* the next write retries */ }
+      await drainTranscriptTurns();
+    }).catch(() => undefined);
     return writeQueue;
+  };
+  const flushTranscript = (): void => {
+    if (!collecting || !transcript || !providerVersion) return;
+    const turn = transcript.finishTurn();
+    if (!turn) return;
+    pendingTurns.push(turn);
+    writeQueue = writeQueue.then(drainTranscriptTurns).catch(() => undefined);
   };
   const publish = (nextPrompt: Prompt | null, nextStatus: Snapshot["status"]): void => {
     if (prompt?.id !== nextPrompt?.id) handledPromptId = undefined;
@@ -396,6 +609,8 @@ export default function (pi: ExtensionAPI): void {
       if (!VERSION) return;
       providerVersion = VERSION;
     } catch { return; }
+    transcript = new TranscriptCollector();
+    collecting = true;
     try {
       // omp injects its SDK through pi, and that keymap is what the native
       // approval prompt renders, so the reply uses omp's own keys. OMP 19.2
@@ -468,6 +683,7 @@ export default function (pi: ExtensionAPI): void {
     pendingAsks.clear();
     approvalQueue = [];
     handledPromptId = undefined;
+    transcript?.reset();
     try { unlisten?.(); } catch { /* The previous session's UI is already torn down. */ }
     unlisten = listenForReplies(ctx.ui);
     revision++;
@@ -479,11 +695,13 @@ export default function (pi: ExtensionAPI): void {
   // OMP emits start before AskTool waits for an earlier batched tool, so a
   // batched question can report waiting briefly before its dialog opens.
   pi.on("tool_execution_start", event => {
+    if (collecting) transcript?.onToolStart(event);
     if (event.toolName !== "ask") return;
     pendingAsks.add(event.toolCallId);
     publishActivity();
   });
   pi.on("tool_execution_end", event => {
+    if (collecting) transcript?.onToolEnd(event);
     if (event.toolName !== "ask") return;
     if (!pendingAsks.delete(event.toolCallId)) return;
     publishActivity();
@@ -516,13 +734,28 @@ export default function (pi: ExtensionAPI): void {
     remoteApprovals = remoteApprovals.filter(item => item.id !== brokerEvent.approvalId);
     if (remoteApprovals.length !== before) publishActivity();
   });
+  pi.on("message_end", event => {
+    if (collecting) transcript?.onMessageEnd(event.message);
+  });
   pi.on("agent_start", () => { activity = "running"; publishActivity(); });
-  pi.on("agent_end", event => { activity = event.willContinue ? "running" : "idle"; publishActivity(); });
+  pi.on("agent_end", event => {
+    activity = event.willContinue ? "running" : "idle";
+    publishActivity();
+    if (!event.willContinue) flushTranscript();
+  });
   pi.on("session_shutdown", async () => {
     if (!providerVersion) return;
+    collecting = false;
+    transcript?.reset();
     clearInterval(heartbeat);
     unlisten?.();
     await writeQueue;
+    // A transient failure of the final turn write leaves it pending; retry it
+    // once before exit, and report it when it still cannot be saved.
+    await drainTranscriptTurns();
+    if (pendingTurns.length > 0) {
+      process.stderr.write(`omp extension: ${pendingTurns.length} transcript turn(s) remain unsaved\n`);
+    }
     if (!safeDirectorySync(root, uid, sandboxed, true) || !safeDirectorySync(dir, uid, sandboxed)) return;
     // The session id stays: the host flushes it after this process exits, and the
     // launch-scoped leaf keeps it from ever being read as a later launch's.
