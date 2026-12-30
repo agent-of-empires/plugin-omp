@@ -1,15 +1,19 @@
-// The ACP proxy as AoE launches it: `bin/omp-proxy <agent command> [args...]`.
+// The ACP proxy as AoE launches it: `.aoe-build/omp-proxy <agent command> [args...]`.
 // Needs a `node` 22.18 or newer on PATH.
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 const root = path.resolve(import.meta.dir, "..");
-const proxy = path.join(root, "bin/omp-proxy");
 const agent = ["node", "--", path.join(root, "tests/fixtures/fake-omp.mjs")];
 const dir = mkdtempSync(path.join(tmpdir(), "omp-proxy-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+// The runtime build step, run in a scratch plugin directory so the checkout stays clean.
+symlinkSync(path.join(root, "src"), path.join(dir, "src"));
+const build = Bun.spawnSync(["node", path.join(root, "scripts/write-worker-launcher.mjs")], { cwd: dir });
+if (build.exitCode !== 0) throw new Error(`build step failed: ${build.stderr}`);
+const proxy = path.join(dir, ".aoe-build/omp-proxy");
 
 const request = (method: string, params: unknown = {}, id = 1) => JSON.stringify({ jsonrpc: "2.0", id, method, params });
 

@@ -67,10 +67,39 @@ mod tests {
             ),
             result => panic!("expected API 45 to reject the extension declaration: {result:?}"),
         }
-        assert!(manifest
-            .capabilities
-            .iter()
-            .any(|cap| cap.as_str() == "session.integration"));
+        let mut api46 = manifest.clone();
+        api46.api_version = 46;
+        match api46.validate() {
+            Err(ManifestError::Invalid(errors)) => assert!(
+                errors.iter().any(|error| error.contains(
+                    "session.transcript.provide capability requires api_version >= 47"
+                )),
+                "{errors:?}"
+            ),
+            result => panic!("expected API 46 to reject the transcript grant: {result:?}"),
+        }
+        for capability in [
+            "runtime.worker",
+            "session.integration",
+            "session.transcript.provide",
+            "acp.agent.provide",
+        ] {
+            assert!(
+                manifest.capabilities.iter().any(|cap| cap.as_str() == capability),
+                "missing capability {capability}"
+            );
+        }
+        match manifest.runtime.as_ref().expect("worker runtime") {
+            aoe_plugin_api::RuntimeSpec::Command { command, build, .. } => {
+                assert_eq!(command, &[".aoe-build/omp-worker".to_string()]);
+                assert_eq!(build.len(), 1);
+                assert_eq!(
+                    build[0].command,
+                    &["node".to_string(), "scripts/write-worker-launcher.mjs".to_string()]
+                );
+            }
+            other => panic!("expected a command runtime, got {other:?}"),
+        }
         let [integration] = manifest.agent_integrations.as_slice() else {
             panic!("expected one integration")
         };
@@ -157,10 +186,6 @@ mod tests {
     fn acp_declaration_wraps_the_built_in_omp_agent() {
         let manifest: PluginManifest = toml::from_str(include_str!("../../../aoe-plugin.toml"))
             .expect("plugin manifest must parse against the pinned AoE schema");
-        assert!(manifest
-            .capabilities
-            .iter()
-            .any(|cap| cap.as_str() == "acp.agent.provide"));
         let integration = &manifest.agent_integrations[0];
         let acp = integration.acp.as_ref().expect("acp");
         // Core only lets a takeover use the tool's own id.
@@ -174,20 +199,8 @@ mod tests {
                 .and_then(|compat| compat.expected_agent_name.as_deref()),
             Some("omp")
         );
-        let proxy = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(&acp.proxy.command);
-        assert!(proxy.is_file(), "{proxy:?}");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = proxy
-                .metadata()
-                .expect("proxy metadata")
-                .permissions()
-                .mode();
-            assert_ne!(mode & 0o111, 0, "{proxy:?} must be executable");
-        }
+        // Written by the runtime build step, beside the worker launcher.
+        assert_eq!(acp.proxy.command, ".aoe-build/omp-proxy");
     }
 
     /// The pinned host reads `contains` against the lowered capture and `regex`

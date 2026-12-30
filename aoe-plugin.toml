@@ -3,8 +3,20 @@ name = "Oh My Pi Integration"
 version = "0.9.1"
 api_version = 74
 aoe_version = ">=1.31.0, <2.0.0"
-description = "OMP-native session status and explicit approval/question replies through AoE's terminal session list. Includes the companion OMP runtime extension."
-capabilities = ["session.integration", "acp.agent.provide"]
+description = "OMP-native session status, pane transcript turns and explicit approval/question replies through AoE's terminal session list. Includes the companion OMP runtime extension."
+capabilities = ["runtime.worker", "session.integration", "session.transcript.provide", "acp.agent.provide"]
+
+# The worker forwards finished OMP turns the companion extension records beside
+# its status report to `sessions.transcript.append`, so a pane session renders
+# as structured cards. The build step writes the host-relative launchers of the
+# worker and of the ACP proxy.
+[runtime]
+kind = "command"
+command = [".aoe-build/omp-worker"]
+
+[[runtime.build]]
+command = ["node", "scripts/write-worker-launcher.mjs"]
+platforms = ["linux", "macos"]
 
 [[agent_integrations]]
 tool = "omp"
@@ -166,7 +178,7 @@ display_name = "Oh My Pi"
 failure_policy = "neutral_boot"
 
 [agent_integrations.acp.proxy]
-command = "bin/omp-proxy"
+command = ".aoe-build/omp-proxy"
 protocol_version = 2
 primitive_schema_version = 4
 

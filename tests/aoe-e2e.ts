@@ -2,7 +2,7 @@
 // it needs AOE_BIN (the pinned release), tmux and node 22.18 or newer. Run it with
 // `AOE_BIN=/path/to/aoe bun test ./tests/aoe-e2e.ts`.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const root = path.resolve(import.meta.dir, "..");
@@ -35,7 +35,7 @@ function startSession(brokenProxy: boolean) {
   );
   chmodSync(omp, 0o755);
   const plugin = path.join(home, "plugin");
-  for (const item of ["aoe-plugin.toml", "package.json", "bin", "src", "omp-extension"]) {
+  for (const item of ["aoe-plugin.toml", "package.json", "src", "scripts", "omp-worker", "omp-extension"]) {
     cpSync(path.join(root, item), path.join(plugin, item), {
       recursive: true,
       filter: (source) => path.basename(source) !== "node_modules",
@@ -98,12 +98,15 @@ const agentReport = (record: string) =>
 
 test("AoE accepts the stream the proxy writes, hello required", () => {
   const dir = mkdtempSync("/tmp/omp-lint-");
+  symlinkSync(path.join(root, "src"), path.join(dir, "src"));
+  const build = Bun.spawnSync([node, path.join(root, "scripts/write-worker-launcher.mjs")], { cwd: dir });
+  expect(build.exitCode, build.stderr.toString()).toBe(0);
   teardown.push(() => rmSync(dir, { recursive: true, force: true }));
   const input = [
     { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } },
     { jsonrpc: "2.0", id: 2, method: "session/new", params: {} },
   ];
-  const proxied = Bun.spawnSync([path.join(root, "bin/omp-proxy"), node, "--", fakeOmp, "acp"], {
+  const proxied = Bun.spawnSync([path.join(dir, ".aoe-build/omp-proxy"), node, "--", fakeOmp, "acp"], {
     stdin: Buffer.from(input.map((message) => `${JSON.stringify(message)}\n`).join("")),
     timeout: 60_000,
   });
