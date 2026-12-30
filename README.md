@@ -22,7 +22,7 @@ Install the manifest with AoE's plugin manager. Accept AoE's offer to install th
 
 The manifest takes over AoE's built-in `omp` agent in the structured view. AoE starts `.aoe-build/omp-proxy` in front of the same `omp acp` command. The proxy relays that stream unchanged and only adds its hello to the `initialize` result, so a structured session looks as it did before.
 
-- The proxy runs its TypeScript sources with the pinned `node`, which must be 22.18 or newer. The daemon's `PATH` does not matter. In a sandboxed session the proxy still runs on the host.
+- The proxy runs its TypeScript sources with the pinned `node`, which must be 22.18 or newer. The `PATH` at session start does not matter. In a sandboxed session the proxy still runs on the host.
 - When the proxy cannot start, AoE starts plain `omp acp` and the session shows an "Oh My Pi features unavailable" notice.
 - AoE lists no sessions to import from a proxied agent, so importing an OMP session is unavailable while the plugin is active ([agent-of-empires#7797](https://github.com/agent-of-empires/agent-of-empires/issues/7797)).
 - AoE does not probe a proxied agent, so its model and mode choices appear after the first OMP session.
