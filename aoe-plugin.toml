@@ -1,14 +1,15 @@
 id = "agent-of-empires.omp"
 name = "Oh My Pi Integration"
 version = "0.9.1"
-api_version = 47
-aoe_version = ">=1.30.0"
+api_version = 74
+aoe_version = ">=1.31.0, <2.0.0"
 description = "OMP-native session status, pane transcript turns and explicit approval/question replies through AoE's terminal session list. Includes the companion OMP runtime extension."
-capabilities = ["runtime.worker", "session.integration", "session.transcript.provide"]
+capabilities = ["runtime.worker", "session.integration", "session.transcript.provide", "acp.agent.provide"]
 
 # The worker forwards finished OMP turns the companion extension records beside
 # its status report to `sessions.transcript.append`, so a pane session renders
-# as structured cards. The build step writes the host-relative launcher.
+# as structured cards. The build step writes the host-relative launchers of the
+# worker and of the ACP proxy.
 [runtime]
 kind = "command"
 command = [".aoe-build/omp-worker"]
@@ -168,3 +169,18 @@ regex = '(?im)^[^\S\n]*(?:⎋|esc)[^\S\n]+working(?:…|\.\.\.)?[^\S\n]*(?:\n.*)
 [[agent_integrations.detection.pane]]
 status = "running"
 regex = '(?im)^[^\S\n]*processing…[^\S\n]+⟦esc⟧[^\S\n]*(?:\n.*){0,2}\s*\z'
+
+# The structured view. Takes over core's built-in `omp` agent with a proxy in front
+# of the same `omp acp` command. A proxy that cannot start leaves plain `omp acp`.
+[agent_integrations.acp]
+id = "omp"
+display_name = "Oh My Pi"
+failure_policy = "neutral_boot"
+
+[agent_integrations.acp.proxy]
+command = ".aoe-build/omp-proxy"
+protocol_version = 2
+primitive_schema_version = 4
+
+[agent_integrations.acp.compat]
+expected_agent_name = "omp"

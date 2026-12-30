@@ -118,6 +118,9 @@ jobs:
               raise SystemExit(f"Release tag {tag} does not match manifest and package versions: {versions!r}.")
           PY
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
