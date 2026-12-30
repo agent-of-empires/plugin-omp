@@ -83,6 +83,8 @@ function processes(home: string): string[] {
   return listing.split("\n").filter((line) => line.includes(home));
 }
 
+// Polls on a real timer: the awaited files come from processes the daemon spawns,
+// which give this test nothing to await.
 async function waitFor<T>(what: string, read: () => T | undefined): Promise<T> {
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {

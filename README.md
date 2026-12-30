@@ -49,7 +49,7 @@ The AoE manifest grant authorizes AoE's integration report and reply path; it do
 cd omp-extension && bun test ../tests
 ```
 
-`src/proxy-sdk/` is copied from [plugin-claude](https://github.com/agent-of-empires/plugin-claude/tree/c3c2fa6/src/proxy-sdk). The changes are `.ts` import paths and no constructor parameter properties, so node can strip the types. `tests/aoe-e2e.ts` runs the proxy on a released AoE with a fake `omp` and its own `HOME`. It needs tmux:
+`src/proxy-sdk/` is copied from [plugin-claude](https://github.com/agent-of-empires/plugin-claude/tree/c3c2fa6/src/proxy-sdk). The changes are `.ts` import paths and no constructor parameter properties, so node can strip the types, and a line splitter that copies a long line once. `tests/aoe-e2e.ts` runs the proxy on a released AoE with a fake `omp` and its own `HOME`. It needs tmux:
 
 ```bash
 AOE_BIN=/path/to/aoe-1.31.0 bun test ./tests/aoe-e2e.ts

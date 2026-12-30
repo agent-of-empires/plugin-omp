@@ -2,6 +2,7 @@
 // Needs a `node` 22.18 or newer on PATH.
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -52,6 +53,13 @@ describe("omp-proxy", () => {
     expect(lines[1]).toBe(update);
   });
 
+  test("relays a line that arrives in many chunks", async () => {
+    const update = JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { text: "a".repeat(1 << 20) } });
+    const { lines } = await exchange([proxy, ...agent], [update, request("fake/report")]);
+    expect(lines[0]).toBe(update);
+    expect(lines).toHaveLength(2);
+  });
+
   test("passes the arguments on and keeps the launch config from the agent", async () => {
     const { lines } = await exchange([proxy, ...agent, "acp", "--flag"], [request("fake/report")], {
       AOE_PROXY_LAUNCH_CONFIG: path.join(dir, "launch.json"),
@@ -85,4 +93,24 @@ describe("omp-proxy", () => {
     child.kill("SIGTERM");
     expect(await child.exited).toBe(43);
   });
+
+  // The pending write must not keep the process alive past the kill grace.
+  test("exits when the worker stops reading", async () => {
+    const fifo = path.join(dir, "unread");
+    expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
+    const child = start(["sh", "-c", 'exec "$0" "$@" >"$UNREAD"', proxy, ...agent], { UNREAD: fifo });
+    // Opens once the shell has opened the other end.
+    const reader = await open(fifo, "r");
+    try {
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { text: "a".repeat(1 << 21) } })}\n`);
+      child.stdin.flush();
+      // One byte shows the proxy has started the write; the rest never fits the pipe.
+      expect((await reader.read(Buffer.alloc(1), 0, 1)).bytesRead).toBe(1);
+      child.kill("SIGTERM");
+      expect(await child.exited).toBe(1);
+    } finally {
+      child.kill("SIGKILL");
+      await reader.close();
+    }
+  }, 20_000);
 });

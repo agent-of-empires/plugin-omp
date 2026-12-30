@@ -20,4 +20,7 @@ if (!command) {
     console.error(err);
     process.exitCode = 1;
   }
+  // A write the worker never reads stays pending after run() settles, and would
+  // keep the process alive.
+  process.exit();
 }
