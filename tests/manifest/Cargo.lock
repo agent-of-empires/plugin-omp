@@ -13,8 +13,8 @@ dependencies = [
 
 [[package]]
 name = "aoe-plugin-api"
-version = "1.31.0"
-source = "git+https://github.com/agent-of-empires/agent-of-empires.git?tag=v1.31.0#62dcab2be4792f95fb0962d923c3cb81abe115ae"
+version = "1.32.0"
+source = "git+https://github.com/agent-of-empires/agent-of-empires.git?tag=v1.32.0#4764728ebf6f1198d79dc528bc7677ff0b3abc5b"
 dependencies = [
  "regex",
  "semver",

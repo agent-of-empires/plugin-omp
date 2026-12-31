@@ -1,8 +1,8 @@
 id = "agent-of-empires.omp"
 name = "Oh My Pi Integration"
 version = "0.9.1"
-api_version = 74
-aoe_version = ">=1.31.0, <2.0.0"
+api_version = 75
+aoe_version = ">=1.32.0, <2.0.0"
 description = "OMP-native session status, pane transcript turns and explicit approval/question replies through AoE's terminal session list. Includes the companion OMP runtime extension."
 capabilities = ["runtime.worker", "session.integration", "session.transcript.provide", "acp.agent.provide"]
 
@@ -34,6 +34,95 @@ install_hint = "curl -fsSL https://omp.sh/install | sh"
 kind = "flag"
 flag = "--auto-approve"
 
+# OMP reads its store root from PI_CODING_AGENT_DIR. Pinning the default root
+# here makes host and resumed launches route to the same store. A named profile
+# passed with --profile still selects ~/.omp/profiles/<profile>/agent.
+[agent_integrations.launch.env]
+PI_CODING_AGENT_DIR = "{home}/.omp/agent"
+
+# These tables replace core's OMP-specific argument and fork handling. They
+# include the --profile, --session-dir and --cwd options whose values select
+# the native store, and pass bare words as startup turns.
+[agent_integrations.launch.fork]
+args = "--fork {parent}"
+
+[agent_integrations.launch.managed_argv]
+value_options = ["--model", "--thinking", "-m", "--system-prompt", "--append-system-prompt", "--agent", "--session-dir", "--profile", "--cwd"]
+switches = ["--yolo", "--dangerously-skip-permissions", "--verbose"]
+
+[agent_integrations.launch.startup_turns]
+value_options = [
+    "--config",
+    "--add-dir",
+    "--mode",
+    "--fork",
+    "--provider",
+    "--model",
+    "-m",
+    "--smol",
+    "--slow",
+    "--prewalk-into",
+    "--plan-yolo-into",
+    "--max-time",
+    "--service-tier",
+    "--api-key",
+    "--system-prompt",
+    "--append-system-prompt",
+    "--agent",
+    "--provider-session-id",
+    "--prompt-cache-key",
+    "--models",
+    "--tools",
+    "--thinking",
+    "--export",
+    "--hook",
+    "--extension",
+    "-e",
+    "--plugin-dir",
+    "--skills",
+    "--approval-mode",
+    "--trusted-extension",
+    "--alias",
+    "--goal",
+    "--system-prompt-template",
+    "--warn-cost",
+    "--max-cost",
+    "--cwd",
+    "--session-dir",
+]
+optional_value_options = ["--plan", "--resume", "-r", "--session", "--restore", "--profile"]
+switches = [
+    "--help",
+    "--version",
+    "--allow-home",
+    "-c",
+    "--continue",
+    "--from-claude",
+    "--from-codex",
+    "--no-tools",
+    "--no-lsp",
+    "--no-pty",
+    "--hide-thinking",
+    "--advisor",
+    "--prewalk",
+    "--no-prewalk",
+    "--plan-yolo",
+    "--print",
+    "--print-thoughts",
+    "--no-extensions",
+    "--no-skills",
+    "--no-rules",
+    "--no-title",
+    "--auto-approve",
+    "--yolo",
+    "--dangerously-skip-permissions",
+    "--verbose",
+    "--no-ui",
+    "--wait-async",
+    "--external-thinking",
+    "--no-context-files",
+]
+
 [agent_integrations.launch.container_env]
 PI_CODING_AGENT_DIR = "/root/.omp/agent"
 
@@ -47,8 +136,10 @@ host = "pane_scoped"
 sandbox = "pane_scoped"
 
 [agent_integrations.extension]
+# The install target matches the launch.env store root above; a manifest may
+# not name the same variable in both extension.config_dir_env_var and
+# launch.env.
 config_dir = ".omp/agent"
-config_dir_env_var = "PI_CODING_AGENT_DIR"
 
 [[agent_integrations.extension.files]]
 source = "omp-extension/index.ts"
