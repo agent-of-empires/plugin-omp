@@ -1,7 +1,13 @@
-// A stand-in for `omp acp`. It answers `initialize` and `session/new`, sends
-// `session/update` lines back byte for byte, and reports what it was launched with.
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+// A stand-in for `omp acp` that records launch and conversation traffic and
+// returns deterministic replies. Proxy tests can also send updates through it.
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+
+let newSessions = 0;
+const record = process.env.FAKE_OMP_RECORD;
+const observe = (event) => {
+  if (record) appendFileSync(`${record}.ndjson`, `${JSON.stringify(event)}\n`);
+};
 
 const report = () => ({
   args: process.argv.slice(2),
@@ -23,13 +29,28 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       _meta: { steering: { supported: true } },
     });
   } else if (method === "session/new") {
-    const record = process.env.FAKE_OMP_RECORD;
+    newSessions += 1;
+    const sessionId = newSessions === 1 ? "fake-session" : `fake-session-${newSessions}`;
     if (record) {
       // Renamed into place, so a test never reads half a file.
       writeFileSync(`${record}.tmp`, JSON.stringify(report()));
       renameSync(`${record}.tmp`, record);
     }
-    reply(id, { sessionId: "fake-session" });
+    observe({ method, sessionId, pid: process.pid });
+    reply(id, { sessionId });
+  } else if (method === "session/prompt") {
+    const { sessionId, prompt } = params;
+    const text = prompt.filter((part) => part.type === "text").map((part) => part.text).join("\n");
+    const cancelled = text === "/compact fixture-cancel";
+    let answer = `Answer from ${sessionId}: ${text}`;
+    if (cancelled) answer = "Compaction cancelled";
+    else if (text === "/compact fixture-fail") answer = "Compaction failed: fixture error";
+    else if (/^\/compact(?:\s|$)/.test(text)) answer = "Nothing to compact (session too small)";
+    process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: {
+      sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: answer } },
+    } })}\n`);
+    reply(id, { stopReason: cancelled ? "cancelled" : "end_turn" });
+    observe({ method, sessionId, text, pid: process.pid });
   } else if (method === "fake/report") {
     reply(id, report());
   } else if (method === "fake/exit") {
