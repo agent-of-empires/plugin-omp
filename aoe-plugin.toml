@@ -1,6 +1,6 @@
 id = "agent-of-empires.omp"
 name = "Oh My Pi Integration"
-version = "0.9.1"
+version = "0.10.0"
 api_version = 75
 aoe_version = ">=1.32.0, <2.0.0"
 description = "OMP-native session status, pane transcript turns and explicit approval/question replies through AoE's terminal session list. Includes the companion OMP runtime extension."

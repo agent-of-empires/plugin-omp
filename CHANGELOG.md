@@ -4,6 +4,21 @@ All notable changes to OMP Integration will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.10.0](https://github.com/agent-of-empires/plugin-omp/compare/v0.9.1...v0.10.0) (2027-01-01)
+
+
+### Features
+
+* **acp:** add an OMP pass-through proxy ([#57](https://github.com/agent-of-empires/plugin-omp/issues/57)) ([bc7c7fb](https://github.com/agent-of-empires/plugin-omp/commit/bc7c7fb58c58b3409801b876ab5d890055af51ca))
+* declare OMP store route and launch grammar ([#62](https://github.com/agent-of-empires/plugin-omp/issues/62)) ([e268e42](https://github.com/agent-of-empires/plugin-omp/commit/e268e42ae2f897eb336871c04e28e007ec6f7617))
+* declare pane transcript turns at API 47 ([#52](https://github.com/agent-of-empires/plugin-omp/issues/52)) ([b20155d](https://github.com/agent-of-empires/plugin-omp/commit/b20155d3eee37a1e181a157c6b48bc18948652bb))
+
+
+### Bug Fixes
+
+* **hooks:** allow Git merge and autosquash messages ([#55](https://github.com/agent-of-empires/plugin-omp/issues/55)) ([8fdff93](https://github.com/agent-of-empires/plugin-omp/commit/8fdff9305f3d1d16375576f073aefe8635e5eb3a))
+* **release:** preserve the verified tag when publishing ([#58](https://github.com/agent-of-empires/plugin-omp/issues/58)) ([a2da7da](https://github.com/agent-of-empires/plugin-omp/commit/a2da7da0d0acb14888c49255951dd12114b150b0))
+
 ## [0.9.1](https://github.com/agent-of-empires/plugin-omp/compare/v0.9.0...v0.9.1) (2026-12-22)
 
 
