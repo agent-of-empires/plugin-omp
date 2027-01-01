@@ -152,9 +152,9 @@ mod tests {
                 .map(String::as_str),
             Some("/root/.omp/agent")
         );
-        assert_eq!(
-            launch.env.get("PI_CODING_AGENT_DIR").map(String::as_str),
-            Some("{home}/.omp/agent")
+        assert!(
+            !launch.env.contains_key("PI_CODING_AGENT_DIR"),
+            "launch.env must not override a user-configured OMP store root"
         );
         assert_eq!(
             launch.fork.as_ref().map(|fork| fork.args.as_str()),
@@ -197,8 +197,9 @@ mod tests {
         let extension = integration.extension.as_ref().expect("extension");
         assert_eq!(extension.config_dir, ".omp/agent");
         assert_eq!(
-            extension.config_dir_env_var, None,
-            "launch.env owns PI_CODING_AGENT_DIR and the manifest forbids naming it here too"
+            extension.config_dir_env_var.as_deref(),
+            Some("PI_CODING_AGENT_DIR"),
+            "extension installation must honor a user-configured OMP store root"
         );
         assert_eq!(extension.files.len(), 1);
         assert_eq!(extension.files[0].source, "omp-extension/index.ts");

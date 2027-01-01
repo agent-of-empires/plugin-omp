@@ -34,15 +34,10 @@ install_hint = "curl -fsSL https://omp.sh/install | sh"
 kind = "flag"
 flag = "--auto-approve"
 
-# OMP reads its store root from PI_CODING_AGENT_DIR. Pinning the default root
-# here makes host and resumed launches route to the same store. A named profile
-# passed with --profile still selects ~/.omp/profiles/<profile>/agent.
-[agent_integrations.launch.env]
-PI_CODING_AGENT_DIR = "{home}/.omp/agent"
-
-# These tables replace core's OMP-specific argument and fork handling. They
-# include the --profile, --session-dir and --cwd options whose values select
-# the native store, and pass bare words as startup turns.
+# These tables declare OMP's argument, startup-turn and fork grammar for the
+# host's generic launch handling. They include the --profile, --session-dir and
+# --cwd options whose values select the native store, and pass bare words as
+# startup turns.
 [agent_integrations.launch.fork]
 args = "--fork {parent}"
 
@@ -136,10 +131,8 @@ host = "pane_scoped"
 sandbox = "pane_scoped"
 
 [agent_integrations.extension]
-# The install target matches the launch.env store root above; a manifest may
-# not name the same variable in both extension.config_dir_env_var and
-# launch.env.
 config_dir = ".omp/agent"
+config_dir_env_var = "PI_CODING_AGENT_DIR"
 
 [[agent_integrations.extension.files]]
 source = "omp-extension/index.ts"
