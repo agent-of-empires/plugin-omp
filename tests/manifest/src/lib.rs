@@ -20,18 +20,18 @@ mod tests {
             .to_owned()
     }
 
-    /// The pinned host accepts API 74, so the shipped manifest must validate cleanly there.
+    /// The pinned host accepts API 75, so the shipped manifest must validate cleanly there.
     #[test]
     fn manifest_matches_omp_agent_contract() {
         let manifest: PluginManifest = toml::from_str(include_str!("../../../aoe-plugin.toml"))
             .expect("plugin manifest must parse against the pinned AoE schema");
         if let Err(error) = manifest.validate() {
-            panic!("the manifest must validate against the pinned API 74 host: {error:?}");
+            panic!("the manifest must validate against the pinned API 75 host: {error:?}");
         }
-        assert_eq!(manifest.api_version, 74);
-        assert_eq!(manifest.aoe_version.as_deref(), Some(">=1.31.0, <2.0.0"));
-        assert!(manifest.host_compat("1.31.0").is_ok());
-        assert!(manifest.host_compat("1.30.0").is_err());
+        assert_eq!(manifest.api_version, 75);
+        assert_eq!(manifest.aoe_version.as_deref(), Some(">=1.32.0, <2.0.0"));
+        assert!(manifest.host_compat("1.32.0").is_ok());
+        assert!(manifest.host_compat("1.31.0").is_err());
         assert!(manifest.host_compat("2.0.0").is_err());
         // Both files are bumped together by release-please, so compare them instead of
         // pinning a literal that goes stale on every release.
@@ -77,6 +77,17 @@ mod tests {
                 "{errors:?}"
             ),
             result => panic!("expected API 46 to reject the transcript grant: {result:?}"),
+        }
+        let mut api74 = manifest.clone();
+        api74.api_version = 74;
+        match api74.validate() {
+            Err(ManifestError::Invalid(errors)) => assert!(
+                errors.iter().any(|error| error.contains(
+                    "launch.startup_turns requires api_version >= 75"
+                )),
+                "{errors:?}"
+            ),
+            result => panic!("expected API 74 to reject startup turns: {result:?}"),
         }
         for capability in [
             "runtime.worker",
@@ -141,6 +152,32 @@ mod tests {
                 .map(String::as_str),
             Some("/root/.omp/agent")
         );
+        assert!(
+            !launch.env.contains_key("PI_CODING_AGENT_DIR"),
+            "launch.env must not override a user-configured OMP store root"
+        );
+        assert_eq!(
+            launch.fork.as_ref().map(|fork| fork.args.as_str()),
+            Some("--fork {parent}")
+        );
+        let managed_argv = launch.managed_argv.as_ref().expect("managed argv");
+        for option in ["--session-dir", "--profile", "--cwd"] {
+            assert!(
+                managed_argv.value_options.iter().any(|value| value == option),
+                "managed argv must declare {option}"
+            );
+        }
+        let startup_turns = launch.startup_turns.as_ref().expect("startup turns");
+        for option in ["--profile", "--resume", "--session-dir", "--cwd"] {
+            assert!(
+                startup_turns
+                    .value_options
+                    .iter()
+                    .chain(&startup_turns.optional_value_options)
+                    .any(|value| value == option),
+                "startup turns must declare {option}"
+            );
+        }
         assert_eq!(
             launch.yolo,
             Some(AgentYoloDeclaration::Flag {
@@ -161,7 +198,8 @@ mod tests {
         assert_eq!(extension.config_dir, ".omp/agent");
         assert_eq!(
             extension.config_dir_env_var.as_deref(),
-            Some("PI_CODING_AGENT_DIR")
+            Some("PI_CODING_AGENT_DIR"),
+            "extension installation must honor a user-configured OMP store root"
         );
         assert_eq!(extension.files.len(), 1);
         assert_eq!(extension.files[0].source, "omp-extension/index.ts");
