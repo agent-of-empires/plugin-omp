@@ -61,7 +61,7 @@ jobs:
       - name: Download the pinned AoE release
         env:
           GH_TOKEN: ${{ github.token }}
-          AOE_VERSION: "1.31.0"
+          AOE_VERSION: "1.32.0"
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
