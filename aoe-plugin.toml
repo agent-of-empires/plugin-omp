@@ -24,6 +24,13 @@ provider_versions = [">=18.10.4, <20.0.0"]
 command = "omp"
 replies = true
 
+[agent_integrations.profile]
+# In ACP, only OMP's compaction has a native command handler. AoE creates a
+# fresh native session for the reset aliases when the featured proxy launches.
+clear_aliases = ["/new", "/clear"]
+clear_requires_driven_reset = true
+compact_aliases = ["/compact"]
+
 [agent_integrations.launch]
 oneshot_flag = "-p"
 instruction_flag = "--append-system-prompt {}"

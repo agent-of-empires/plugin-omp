@@ -219,6 +219,19 @@ mod tests {
         assert!(integration.reply_fallback.is_none());
     }
 
+    #[test]
+    fn acp_profile_declares_driven_reset_and_native_compaction() {
+        let manifest = PluginManifest::from_toml_str(include_str!("../../../aoe-plugin.toml"))
+            .expect("profile validates on the API 75 host");
+        let profile = manifest.agent_integrations[0]
+            .profile
+            .as_ref()
+            .expect("OMP ACP profile");
+        assert_eq!(profile.clear_aliases, ["/new", "/clear"]);
+        assert_eq!(profile.clear_requires_driven_reset, Some(true));
+        assert_eq!(profile.compact_aliases, ["/compact"]);
+    }
+
     /// The proxy takes over core's built-in `omp` agent and wraps the same `omp acp`.
     #[test]
     fn acp_declaration_wraps_the_built_in_omp_agent() {

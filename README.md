@@ -20,7 +20,9 @@ Install the manifest with AoE's plugin manager. Accept AoE's offer to install th
 
 ## Structured view (ACP proxy)
 
-The manifest takes over AoE's built-in `omp` agent in the structured view. AoE starts `.aoe-build/omp-proxy` in front of the same `omp acp` command. The proxy relays that stream unchanged and only adds its hello to the `initialize` result, so a structured session looks as it did before.
+The manifest takes over AoE's built-in `omp` agent in the structured view. AoE starts `.aoe-build/omp-proxy` in front of the same `omp acp` command. The proxy relays that stream unchanged and only adds its hello to the `initialize` result.
+
+When AoE launches the Featured plugin's proxy, `/new` and `/clear` start a fresh OMP conversation in the same AoE Session. AoE does not send either reset command to the model. `/compact` and `/compact <instructions>` go to OMP as standalone turns in the current conversation. OMP's own compaction response is shown, including when there was nothing to compact. A development install, a custom ACP command that takes precedence, or startup fallback does not get the plugin's execution aliases. An existing worker keeps the execution rules it launched with.
 
 - The proxy runs its TypeScript sources with the pinned `node`, which must be 22.18 or newer. The `PATH` at session start does not matter. In a sandboxed session the proxy still runs on the host.
 - When the proxy cannot start, AoE starts plain `omp acp` and the session shows an "Oh My Pi features unavailable" notice.
@@ -53,6 +55,13 @@ cd omp-extension && bun test ../tests
 
 ```bash
 AOE_BIN=/path/to/aoe-1.32.0 bun test ./tests/aoe-e2e.ts
+```
+
+To exercise the Featured-only commands, use a debug binary built from an unmodified AoE release tag and point the same fixture at a clean plugin source snapshot. It pins the snapshot hash in an isolated test index and installs from a local Git fixture. Published binaries ignore the index override and exercise only the negative controls.
+
+```bash
+AOE_BIN=/path/to/tag-build/aoe AOE_FEATURED_E2E_TREE=/path/to/plugin-source \
+  bun test ./tests/aoe-e2e.ts --test-name-pattern Featured
 ```
 
 Validate the manifest against the pinned AoE API 75 schema with `cargo test --locked --manifest-path tests/manifest/Cargo.toml`. The pin is AoE `v1.32.0`, the first release whose host accepts API 75, so the test asserts the shipped manifest validates cleanly there, that the declarations are rejected at `api_version = 20`, that the pane rules are rejected at `api_version = 38`, that the extension declaration is rejected at `api_version = 45`, that the `session.transcript.provide` grant is rejected at `api_version = 46`, and that startup turns are rejected at `api_version = 74`. It also asserts the worker runtime declaration and its launcher build step. The Bun suite covers the turn collector (including eviction at the entry and 1 MiB limits), the turn file the extension writes on `agent_end`, and the worker's turn forwarding, retry order, directory ownership checks and rotating scan rules.
